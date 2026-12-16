@@ -34,19 +34,6 @@
 
 Instead of wrapping a Chromium browser via Electron, Tauri, or WebView2, `raksaka.exe` compiles to a **single ~5.6 MB standalone executable** with static CRT linking (`+crt-static`) and embedded default skills — consuming **`~4.1 MB` Private RAM** at idle so your laptop's memory stays free for Ollama's KV-cache.
 
-<details>
-<summary><strong>GitHub About &amp; Topics/Tags</strong> (click to copy for Repository Settings)</summary>
-
-**Description:**
-> Local-first, hardware-aware AI coding & defensive security auditing desktop agent for Windows 11. Pure Rust + Native Win32 GUI (~4.1 MB RAM, static CRT zero-deps) built for local 9B LLMs via Ollama.
-
-**Topics / Tags:**
-```text
-rust, local-llm, ollama, ai-coding-agent, win32-gui, low-memory, qwen3, multimodal-vision, ast-grep, semgrep, agent-skills, windows-11
-```
-
-</details>
-
 ---
 
 ## Why Raksaka Code?
