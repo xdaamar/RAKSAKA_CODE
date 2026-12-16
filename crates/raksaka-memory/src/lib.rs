@@ -289,4 +289,25 @@ mod tests {
         assert_eq!(report.checkpoints_pruned, 1);
         assert_eq!(report.undo_snapshots_pruned, 5);
     }
+
+    #[test]
+    fn app_settings_and_onboarding_profile_persist() {
+        let store = MemoryStore::open_in_memory().expect("open");
+
+        assert_eq!(store.get_setting("missing").expect("get"), None);
+        assert_eq!(store.get_user_name().expect("user_name"), None);
+        assert!(!store.is_onboarding_completed().expect("onboarding"));
+
+        store.set_user_name("  Damar  ").expect("set_user_name");
+        assert_eq!(
+            store.get_user_name().expect("user_name"),
+            Some("Damar".to_string())
+        );
+
+        store.set_onboarding_completed(true).expect("set_onboarding");
+        assert!(store.is_onboarding_completed().expect("onboarding"));
+
+        store.set_onboarding_completed(false).expect("unset_onboarding");
+        assert!(!store.is_onboarding_completed().expect("onboarding"));
+    }
 }

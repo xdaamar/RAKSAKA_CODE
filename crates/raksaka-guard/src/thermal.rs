@@ -88,11 +88,40 @@ pub fn tenths_kelvin_to_celsius(raw: u32) -> Option<f32> {
 }
 
 #[cfg(windows)]
+struct ComInitGuard {
+    should_uninit: bool,
+}
+
+#[cfg(windows)]
+impl ComInitGuard {
+    fn new_multithreaded() -> Self {
+        use windows::Win32::Foundation::{S_FALSE, S_OK};
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        Self {
+            should_uninit: hr == S_OK || hr == S_FALSE,
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ComInitGuard {
+    fn drop(&mut self) {
+        if self.should_uninit {
+            unsafe {
+                windows::Win32::System::Com::CoUninitialize();
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
 fn query_wmi_acpi_temp_c() -> Option<f32> {
     use windows::core::{BSTR, VARIANT};
     use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CoSetProxyBlanket, CLSCTX_INPROC_SERVER,
-        COINIT_MULTITHREADED, EOAC_NONE, RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE,
+        CoCreateInstance, CoSetProxyBlanket, CLSCTX_INPROC_SERVER, EOAC_NONE,
+        RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE,
     };
     const RPC_C_AUTHN_WINNT: u32 = 10;
     const RPC_C_AUTHZ_NONE: u32 = 0;
@@ -101,9 +130,9 @@ fn query_wmi_acpi_temp_c() -> Option<f32> {
         WBEM_INFINITE,
     };
 
+    let _com_guard = ComInitGuard::new_multithreaded();
+
     unsafe {
-        // COINIT_MULTITHREADED may return S_FALSE or RPC_E_CHANGED_MODE if already initialized; both are okay.
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
 
         let locator: IWbemLocator =
             CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER).ok()?;

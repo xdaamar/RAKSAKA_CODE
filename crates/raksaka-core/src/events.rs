@@ -53,6 +53,15 @@ pub struct StructuredLogEntry {
 }
 
 #[derive(Debug, Clone)]
+pub struct SkillRuntimeStatus {
+    pub id: String,
+    pub enabled: bool,
+    pub cli_available: bool,
+    pub domain: String,
+    pub install_hint: String,
+}
+
+#[derive(Debug, Clone)]
 pub enum UiCommand {
     SendPrompt {
         session_id: String,
@@ -84,6 +93,15 @@ pub enum UiCommand {
         enabled: bool,
     },
     SwitchWorkspace(std::path::PathBuf),
+    CompleteOnboarding {
+        user_name: String,
+        workspace_path: std::path::PathBuf,
+    },
+    UpdateUserProfile {
+        user_name: String,
+        base_model: String,
+    },
+    ReprobeSkills,
 }
 
 #[derive(Debug, Clone)]
@@ -109,8 +127,29 @@ pub enum EngineEvent {
         total: u8,
         message: String,
         done: bool,
+        success: bool,
     },
     LogAppended(StructuredLogEntry),
+    OnboardingRequired {
+        default_workspace: std::path::PathBuf,
+    },
+    ProfileLoaded {
+        user_name: String,
+        workspace_path: std::path::PathBuf,
+        base_model: String,
+        calibrated_model: String,
+        needs_calibration: bool,
+    },
+    SkillStatusesUpdated(Vec<SkillRuntimeStatus>),
+    ToastNotice {
+        level: String,
+        message: String,
+    },
+    ToolActivity {
+        tool_name: String,
+        summary: String,
+        success: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

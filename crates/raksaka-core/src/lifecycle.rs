@@ -232,7 +232,7 @@ mod tests {
 
         let guard = barrier.begin_write();
         tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            tokio::task::yield_now().await;
             drop(guard);
         });
 

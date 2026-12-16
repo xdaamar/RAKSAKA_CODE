@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 use thiserror::Error;
 
 pub const MAX_READ_LINES: usize = 120;
+pub const MAX_LIST_DIR_ENTRIES: usize = 100;
 
 #[derive(Debug, Error)]
 pub enum CodeReaderError {
@@ -137,6 +138,74 @@ pub fn format_outline(symbols: &[SymbolOutline]) -> String {
         .map(|s| format!("{} {} (L{}-L{})", s.kind, s.name, s.start_line, s.end_line))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirEntryItem {
+    pub path: String,
+    pub is_dir: bool,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ListDirResult {
+    pub root: String,
+    pub entries: Vec<DirEntryItem>,
+    pub truncated: bool,
+}
+
+/// List files and folders inside `dir` (respecting `.gitignore`, bounded to `MAX_LIST_DIR_ENTRIES` = 100).
+pub fn list_dir(dir: &Path, max_depth: Option<usize>) -> Result<ListDirResult, CodeReaderError> {
+    if !dir.exists() {
+        return Err(CodeReaderError::Io {
+            path: dir.display().to_string(),
+            source: std::io::Error::new(std::io::ErrorKind::NotFound, "directory does not exist"),
+        });
+    }
+
+    let walker = ignore::WalkBuilder::new(dir)
+        .hidden(true)
+        .git_ignore(true)
+        .git_global(true)
+        .git_exclude(true)
+        .max_depth(Some(max_depth.unwrap_or(2)))
+        .build();
+
+    let mut entries = Vec::new();
+    let mut truncated = false;
+
+    for entry in walker.flatten() {
+        let p = entry.path();
+        if p == dir {
+            continue;
+        }
+        let rel = p
+            .strip_prefix(dir)
+            .unwrap_or(p)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let is_dir = entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
+        let size_bytes = if is_dir {
+            0
+        } else {
+            entry.metadata().map(|m| m.len()).unwrap_or(0)
+        };
+        entries.push(DirEntryItem {
+            path: rel,
+            is_dir,
+            size_bytes,
+        });
+        if entries.len() >= MAX_LIST_DIR_ENTRIES {
+            truncated = true;
+            break;
+        }
+    }
+
+    Ok(ListDirResult {
+        root: dir.display().to_string(),
+        entries,
+        truncated,
+    })
 }
 
 fn outline_source(content: &str, lang: Language) -> Vec<SymbolOutline> {
@@ -370,5 +439,23 @@ impl Engine {
         assert_eq!(py_syms[0].name, "Worker");
         assert_eq!(py_syms[0].end_line, 3);
         assert_eq!(py_syms[2].name, "top");
+    }
+
+    #[test]
+    fn list_dir_respects_gitignore_and_bounds() {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("raksaka_listdir_{nanos}"));
+        fs::create_dir_all(dir.join(".git")).unwrap();
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::create_dir_all(dir.join("ignored_dir")).unwrap();
+        fs::write(dir.join(".gitignore"), "ignored_dir/\n").unwrap();
+        fs::write(dir.join("src/main.rs"), "fn main() {}").unwrap();
+        fs::write(dir.join("ignored_dir/secret.txt"), "secret").unwrap();
+
+        let res = list_dir(&dir, Some(2)).unwrap();
+        assert!(res.entries.iter().any(|e| e.path == "src/main.rs"));
+        assert!(!res.entries.iter().any(|e| e.path.contains("ignored_dir")));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -28,6 +28,7 @@ pub enum BakerError {
 pub struct CalibrationConfig {
     pub base_model: String,
     pub target_model: String,
+    pub user_name: String,
     pub system_prompt: String,
     pub num_ctx: u32,
     pub temperature: f32,
@@ -40,6 +41,7 @@ impl Default for CalibrationConfig {
         Self {
             base_model: DEFAULT_BASE_MODEL.to_string(),
             target_model: DEFAULT_BAKED_MODEL.to_string(),
+            user_name: "User".to_string(),
             system_prompt: BUILTIN_CORE_FALLBACK.trim().to_string(),
             num_ctx: 8192,
             temperature: 0.2,
@@ -57,6 +59,24 @@ impl CalibrationConfig {
             ..Default::default()
         })
     }
+
+    pub fn with_user_name(mut self, user_name: impl Into<String>) -> Self {
+        let trimmed = user_name.into().trim().to_string();
+        if !trimmed.is_empty() {
+            self.user_name = trimmed;
+        }
+        self
+    }
+
+    /// Render the baked system prompt by substituting `{{USER_NAME}}` with `self.user_name`.
+    pub fn rendered_system_prompt(&self) -> String {
+        let effective_name = if self.user_name.trim().is_empty() {
+            "User"
+        } else {
+            self.user_name.trim()
+        };
+        self.system_prompt.replace("{{USER_NAME}}", effective_name)
+    }
 }
 
 pub fn load_builtin_core_prompt(path: Option<&Path>) -> Result<String, std::io::Error> {
@@ -68,13 +88,13 @@ pub fn load_builtin_core_prompt(path: Option<&Path>) -> Result<String, std::io::
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SmokeCheckResult {
-    pub has_tuan_damar: bool,
+    pub has_user_name: bool,
     pub has_skill_header: bool,
 }
 
 impl SmokeCheckResult {
     pub fn passed(&self) -> bool {
-        self.has_tuan_damar && self.has_skill_header
+        self.has_user_name && self.has_skill_header
     }
 }
 
@@ -82,16 +102,17 @@ impl SmokeCheckResult {
 pub struct CalibrationReport {
     pub model: String,
     pub duration_ms: u64,
-    pub has_tuan_damar: bool,
+    pub has_user_name: bool,
     pub has_skill_header: bool,
     pub has_valid_tool_json: bool,
     pub smoke_test_passed: bool,
     pub raw_smoke_response: String,
 }
 
-pub fn verify_smoke_response(text: &str) -> SmokeCheckResult {
+pub fn verify_smoke_response(text: &str, expected_user_name: &str) -> SmokeCheckResult {
     let lower = text.to_ascii_lowercase();
-    let has_tuan_damar = lower.contains("tuan damar");
+    let target = expected_user_name.trim().to_ascii_lowercase();
+    let has_user_name = !target.is_empty() && lower.contains(&target);
     let has_skill_header = text.lines().any(|line| {
         let trimmed = line.trim();
         trimmed
@@ -99,7 +120,7 @@ pub fn verify_smoke_response(text: &str) -> SmokeCheckResult {
             .starts_with("SKILL YANG DIPAKAI:")
     });
     SmokeCheckResult {
-        has_tuan_damar,
+        has_user_name,
         has_skill_header,
     }
 }
@@ -132,13 +153,14 @@ pub async fn calibrate_brain(
         .create_model(CreateModelRequest {
             model: config.target_model.clone(),
             from: config.base_model.clone(),
-            system: Some(config.system_prompt.clone()),
+            system: Some(config.rendered_system_prompt()),
             parameters: Some(parameters),
             stream: false,
         })
-        .await?;
+        .await
+        .map_err(|err| map_calibration_llm_error(err, &config.base_model))?;
 
-    // Smoke test 1: Persona ("Tuan Damar") + Mandatory Header ("SKILL YANG DIPAKAI:")
+    // Smoke test 1: Persona (dynamic `config.user_name`) + Mandatory Header ("SKILL YANG DIPAKAI:")
     let smoke_req = ChatRequest {
         model: config.target_model.clone(),
         messages: vec![ChatMessage::user(
@@ -156,13 +178,16 @@ pub async fn calibrate_brain(
         keep_alive: None,
     };
 
-    let smoke_resp = client.chat_once(smoke_req, cancel.clone()).await?;
+    let smoke_resp = client
+        .chat_once(smoke_req, cancel.clone())
+        .await
+        .map_err(|err| map_calibration_llm_error(err, &config.target_model))?;
     let raw_smoke_response = smoke_resp
         .message
         .as_ref()
         .map(|m| m.content.clone())
         .unwrap_or_default();
-    let check1 = verify_smoke_response(&raw_smoke_response);
+    let check1 = verify_smoke_response(&raw_smoke_response, &config.user_name);
 
     // Smoke test 2: Mini JSON tool-call format verification
     let tool_req = ChatRequest {
@@ -182,7 +207,10 @@ pub async fn calibrate_brain(
         keep_alive: None,
     };
 
-    let tool_resp = client.chat_once(tool_req, cancel).await?;
+    let tool_resp = client
+        .chat_once(tool_req, cancel)
+        .await
+        .map_err(|err| map_calibration_llm_error(err, &config.target_model))?;
     let tool_msg = tool_resp.message.unwrap_or_default();
     let tool_calls_present = tool_msg
         .tool_calls
@@ -196,8 +224,8 @@ pub async fn calibrate_brain(
     if !smoke_test_passed {
         return Err(BakerError::SmokeTestFailed {
             reason: format!(
-                "tuan_damar={}, skill_header={}, valid_tool_json={}",
-                check1.has_tuan_damar, check1.has_skill_header, has_valid_tool_json
+                "user_name({})={}, skill_header={}, valid_tool_json={}",
+                config.user_name, check1.has_user_name, check1.has_skill_header, has_valid_tool_json
             ),
         });
     }
@@ -205,12 +233,27 @@ pub async fn calibrate_brain(
     Ok(CalibrationReport {
         model: config.target_model.clone(),
         duration_ms,
-        has_tuan_damar: check1.has_tuan_damar,
+        has_user_name: check1.has_user_name,
         has_skill_header: check1.has_skill_header,
         has_valid_tool_json,
         smoke_test_passed,
         raw_smoke_response,
     })
+}
+
+fn map_calibration_llm_error(err: LlmError, model_name: &str) -> BakerError {
+    match err {
+        LlmError::Http(ref http_err) if http_err.is_connect() => BakerError::SmokeTestFailed {
+            reason: "Ollama tidak berjalan atau tidak dapat dihubungi di localhost:11434. Jalankan Ollama terlebih dahulu.".to_string(),
+        },
+        LlmError::ApiStatus { status: 404, .. } => BakerError::SmokeTestFailed {
+            reason: format!(
+                "Model '{}' belum tersedia di Ollama. Jalankan `ollama pull {}` terlebih dahulu.",
+                model_name, model_name
+            ),
+        },
+        other => BakerError::Llm(other),
+    }
 }
 
 #[cfg(test)]
@@ -223,28 +266,31 @@ mod tests {
 
     #[test]
     fn default_config_uses_prd_params_and_builtin_core() {
-        let cfg = CalibrationConfig::default();
+        let cfg = CalibrationConfig::default().with_user_name("Damar");
         assert_eq!(cfg.base_model, "huihui_ai/qwen3.5-abliterated:9b");
         assert_eq!(cfg.target_model, "raksaka-qwen3.5:9b");
+        assert_eq!(cfg.user_name, "Damar");
         assert_eq!(cfg.num_ctx, 8192);
         assert!((cfg.temperature - 0.2).abs() < f32::EPSILON);
         assert!((cfg.top_p - 0.9).abs() < f32::EPSILON);
         assert!((cfg.repeat_penalty - 1.08).abs() < f32::EPSILON);
-        assert!(cfg.system_prompt.contains("Tuan Damar"));
-        assert!(cfg.system_prompt.contains("SKILL YANG DIPAKAI:"));
+        let rendered = cfg.rendered_system_prompt();
+        assert!(rendered.contains("Damar"));
+        assert!(!rendered.contains("{{USER_NAME}}"));
+        assert!(rendered.contains("SKILL YANG DIPAKAI:"));
     }
 
     #[test]
-    fn smoke_response_checks_tuan_damar_and_skill_header() {
-        let ok = "SKILL YANG DIPAKAI: Tidak Ada (Direct)\n\nSiap Tuan Damar, semua skill aktif!";
-        let res = verify_smoke_response(ok);
+    fn smoke_response_checks_dynamic_user_name_and_skill_header() {
+        let ok = "SKILL YANG DIPAKAI: Tidak Ada (Direct)\n\nSiap Mas Budi, semua skill aktif!";
+        let res = verify_smoke_response(ok, "Mas Budi");
         assert!(res.passed());
 
-        let missing_header = "Siap Tuan Damar!";
-        assert!(!verify_smoke_response(missing_header).passed());
+        let missing_header = "Siap Mas Budi!";
+        assert!(!verify_smoke_response(missing_header, "Mas Budi").passed());
 
         let missing_persona = "SKILL YANG DIPAKAI: Tidak Ada (Direct)\n\nSiap bos!";
-        assert!(!verify_smoke_response(missing_persona).passed());
+        assert!(!verify_smoke_response(missing_persona, "Mas Budi").passed());
     }
 
     #[tokio::test]
@@ -300,13 +346,13 @@ mod tests {
         });
 
         let client = OllamaClient::new(format!("http://{}", addr)).unwrap();
-        let cfg = CalibrationConfig::default();
+        let cfg = CalibrationConfig::default().with_user_name("Tuan Damar");
         let report = calibrate_brain(&client, &cfg, CancellationToken::new())
             .await
             .unwrap();
 
         assert!(report.smoke_test_passed);
-        assert!(report.has_tuan_damar);
+        assert!(report.has_user_name);
         assert!(report.has_skill_header);
         assert!(report.has_valid_tool_json);
     }

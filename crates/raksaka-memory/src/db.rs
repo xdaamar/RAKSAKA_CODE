@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -215,6 +215,13 @@ impl MemoryStore {
                 message TEXT NOT NULL,
                 created_at INTEGER NOT NULL
             );
+
+            -- 9. App Settings & User Profile
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
             ",
         )?;
         Ok(())
@@ -274,5 +281,58 @@ impl MemoryStore {
         let conn = self.lock_conn()?;
         conn.execute_batch(&format!("PRAGMA incremental_vacuum({pages});"))?;
         Ok(())
+    }
+
+    /// Reads a setting from `app_settings` by key.
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
+        let conn = self.lock_conn()?;
+        let val = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = ?1",
+                rusqlite::params![key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(val)
+    }
+
+    /// Inserts or updates a setting in `app_settings`.
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        let now = now_unix_secs();
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "
+            INSERT INTO app_settings (key, value, updated_at)
+            VALUES (?1, ?2, ?3)
+            ON CONFLICT(key) DO UPDATE SET
+                value = excluded.value,
+                updated_at = excluded.updated_at
+            ",
+            rusqlite::params![key, value, now],
+        )?;
+        Ok(())
+    }
+
+    /// Returns the persisted user display name, if set.
+    pub fn get_user_name(&self) -> Result<Option<String>> {
+        self.get_setting("user_name")
+    }
+
+    /// Persists the user display name.
+    pub fn set_user_name(&self, name: &str) -> Result<()> {
+        self.set_setting("user_name", name.trim())
+    }
+
+    /// Returns true if initial onboarding has been completed.
+    pub fn is_onboarding_completed(&self) -> Result<bool> {
+        Ok(matches!(
+            self.get_setting("onboarding_completed")?.as_deref(),
+            Some("true" | "1")
+        ))
+    }
+
+    /// Marks initial onboarding as completed or incomplete.
+    pub fn set_onboarding_completed(&self, done: bool) -> Result<()> {
+        self.set_setting("onboarding_completed", if done { "true" } else { "false" })
     }
 }

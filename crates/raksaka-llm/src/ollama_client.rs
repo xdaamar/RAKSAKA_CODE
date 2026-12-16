@@ -731,4 +731,38 @@ mod tests {
         assert_eq!(ps.len(), 1);
         assert_eq!(ps[0].size_vram, Some(4096));
     }
+
+    #[test]
+    fn chat_request_serializes_openai_style_function_tools() {
+        let schema = serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "read_range",
+                "description": "Read lines from a file",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string" },
+                        "start_line": { "type": "integer" },
+                        "end_line": { "type": "integer" }
+                    },
+                    "required": ["path", "start_line", "end_line"]
+                }
+            }
+        });
+        let req = ChatRequest {
+            model: "raksaka-qwen3.5:9b".into(),
+            messages: vec![ChatMessage::user("Read Cargo.toml")],
+            stream: true,
+            think: Some(false),
+            tools: Some(vec![schema]),
+            options: None,
+            keep_alive: None,
+        };
+        let serialized = serde_json::to_value(&req).unwrap();
+        let tools = serialized["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0]["type"], "function");
+        assert_eq!(tools[0]["function"]["name"], "read_range");
+    }
 }

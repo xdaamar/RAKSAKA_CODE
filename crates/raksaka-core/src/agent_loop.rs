@@ -1,7 +1,7 @@
 use crate::budgeter::{ContextBudgeter, PromptMessage, PromptRole};
 use crate::events::{
     AgentLifecycleState, EngineEvent, FormattedDelta, HardwareSnapshot, HealthAlertPayload,
-    HealthLevel, PaceMode, StructuredLogEntry, ToolApprovalCard, UiCommand,
+    HealthLevel, PaceMode, SkillRuntimeStatus, StructuredLogEntry, ToolApprovalCard, UiCommand,
 };
 use crate::lifecycle::{IdempotencyGuard, LifecycleMachine, LoopBreaker};
 use crate::skill_audit::SkillAuditVerifier;
@@ -10,17 +10,18 @@ use raksaka_guard::{
     TempSource as GuardTempSource, ThermalSensor, WinTelemetrySampler,
 };
 use raksaka_llm::{
-    repair_tool_json, ChatMessage, ChatOptions, ChatRequest, OllamaClient, OllamaToolCall,
-    VisionCapabilityCache, prepare_image_from_path,
+    prepare_image_from_path, repair_tool_json, ChatMessage, ChatOptions, ChatRequest, OllamaClient,
+    OllamaToolCall, OllamaToolFunction, VisionCapabilityCache,
 };
 use raksaka_memory::{
     now_unix_secs, ExecutedToolRecord as DbExecutedToolRecord, MemoryStore, SessionCheckpoint,
 };
 use raksaka_skills::{
     calibrate_brain, load_embedded_default_skills, load_skills_from_dir, probe_all_clis,
-    probe_skills_availability, CalibrationConfig, SkillRouter, DEFAULT_BAKED_MODEL,
+    probe_skills_availability, CalibrationConfig, SkillManifest, SkillRouter, DEFAULT_BAKED_MODEL,
+    DEFAULT_BASE_MODEL,
 };
-use raksaka_tools::code_reader::{format_outline, outline_file, read_range};
+use raksaka_tools::code_reader::{format_outline, list_dir, outline_file, read_range};
 use raksaka_tools::fs_atomic::{apply_patch_atomic, undo_last_turn_db, MemoryUndoAdapter};
 use raksaka_tools::safety_gate::{RiskClassifier, RiskLevel, ToolRiskInput};
 use raksaka_tools::search::{search_code, SearchOptions};
@@ -38,6 +39,7 @@ pub struct AgentConfig {
     pub skills_dir: PathBuf,
     pub rules_path: PathBuf,
     pub model_name: String,
+    pub base_model: String,
     pub ollama_base_url: String,
 }
 
@@ -48,6 +50,7 @@ impl Default for AgentConfig {
             skills_dir: PathBuf::from("skills"),
             rules_path: PathBuf::from("rules/builtin_core.md"),
             model_name: DEFAULT_BAKED_MODEL.to_string(),
+            base_model: DEFAULT_BASE_MODEL.to_string(),
             ollama_base_url: "http://localhost:11434".to_string(),
         }
     }
@@ -67,9 +70,11 @@ pub struct ActiveTurnState {
 /// Core orchestrator wiring LLM, Skills, Guard, Memory, and Tools over `UiCommand` <-> `EngineEvent`.
 pub struct AgentEngine {
     config: AgentConfig,
+    user_name: String,
     memory: Arc<MemoryStore>,
     llm: OllamaClient,
     vision_cache: VisionCapabilityCache,
+    manifests: Vec<SkillManifest>,
     router: SkillRouter,
     availability: HashMap<String, bool>,
     disabled_skills: HashSet<String>,
@@ -105,14 +110,16 @@ impl AgentEngine {
         };
         let cli_report = probe_all_clis();
         let (availability, _) = probe_skills_availability(&manifests, &cli_report, false);
-        let router = SkillRouter::new(manifests);
+        let router = SkillRouter::new(manifests.clone());
         let safety_gate = RiskClassifier::new(Some(config.workspace_root.clone()));
 
         Ok(Self {
             config,
+            user_name: "User".to_string(),
             memory,
             llm,
             vision_cache: VisionCapabilityCache::new(),
+            manifests,
             router,
             availability,
             disabled_skills: HashSet::new(),
@@ -132,6 +139,8 @@ impl AgentEngine {
 
     /// Run the main command + hardware telemetry event loop.
     pub async fn run(mut self, mut cmd_rx: mpsc::Receiver<UiCommand>) {
+        self.emit_startup_state().await;
+
         let mut telemetry = WinTelemetrySampler::new();
         let thermal = ThermalSensor::new();
         let mut hysteresis = HysteresisEngine::new();
@@ -200,6 +209,83 @@ impl AgentEngine {
         }
     }
 
+    async fn emit_startup_state(&mut self) {
+        if let Ok(Some(ws)) = self.memory.get_setting("workspace_path") {
+            let p = PathBuf::from(&ws);
+            if p.exists() {
+                self.config.workspace_root = p.clone();
+                self.safety_gate = RiskClassifier::new(Some(p));
+            }
+        }
+        if let Ok(Some(name)) = self.memory.get_user_name() {
+            if !name.trim().is_empty() {
+                self.user_name = name;
+            }
+        }
+        if let Ok(Some(base)) = self.memory.get_setting("base_model") {
+            if !base.trim().is_empty() {
+                self.config.base_model = base;
+            }
+        }
+
+        let statuses = self.build_skill_statuses();
+        let _ = self
+            .event_tx
+            .send(EngineEvent::SkillStatusesUpdated(statuses))
+            .await;
+
+        let onboarded = self.memory.is_onboarding_completed().unwrap_or(false);
+        if !onboarded {
+            let _ = self
+                .event_tx
+                .send(EngineEvent::OnboardingRequired {
+                    default_workspace: self.config.workspace_root.clone(),
+                })
+                .await;
+        } else {
+            let needs_calibration = self.check_needs_calibration().await;
+            let _ = self
+                .event_tx
+                .send(EngineEvent::ProfileLoaded {
+                    user_name: self.user_name.clone(),
+                    workspace_path: self.config.workspace_root.clone(),
+                    base_model: self.config.base_model.clone(),
+                    calibrated_model: self.config.model_name.clone(),
+                    needs_calibration,
+                })
+                .await;
+        }
+    }
+
+    async fn check_needs_calibration(&self) -> bool {
+        match tokio::time::timeout(Duration::from_secs(2), self.llm.list_tags()).await {
+            Ok(Ok(tags)) => !tags.iter().any(|t| t.name == self.config.model_name),
+            _ => true,
+        }
+    }
+
+    fn build_skill_statuses(&self) -> Vec<SkillRuntimeStatus> {
+        self.manifests
+            .iter()
+            .map(|m| {
+                let enabled = !self.disabled_skills.contains(&m.id);
+                let cli_available = self.availability.get(&m.id).copied().unwrap_or(true);
+                let install_hint = if m.requires_cli.is_empty() {
+                    "Built-in".to_string()
+                } else {
+                    format!("Install CLI: {}", m.requires_cli.join(", "))
+                };
+                SkillRuntimeStatus {
+                    id: m.id.clone(),
+                    enabled,
+                    cli_available,
+                    domain: m.when_block.lines().next().unwrap_or(&m.id).trim().to_string(),
+                    install_hint,
+                }
+            })
+            .collect()
+    }
+
     async fn handle_command(
         &mut self,
         command: UiCommand,
@@ -214,30 +300,120 @@ impl AgentEngine {
                 } else {
                     self.disabled_skills.insert(skill_id);
                 }
+                let statuses = self.build_skill_statuses();
+                let _ = self
+                    .event_tx
+                    .send(EngineEvent::SkillStatusesUpdated(statuses))
+                    .await;
+            }
+            UiCommand::ReprobeSkills => {
+                let cli_report = probe_all_clis();
+                let (avail, _) = probe_skills_availability(&self.manifests, &cli_report, false);
+                self.availability = avail;
+                let statuses = self.build_skill_statuses();
+                let _ = self
+                    .event_tx
+                    .send(EngineEvent::SkillStatusesUpdated(statuses))
+                    .await;
+                self.emit_toast("INFO", "CLI dependency probe updated").await;
             }
             UiCommand::SwitchWorkspace(path) => {
                 self.config.workspace_root = path.clone();
-                self.safety_gate = RiskClassifier::new(Some(path));
+                self.safety_gate = RiskClassifier::new(Some(path.clone()));
+                let _ = self
+                    .memory
+                    .set_setting("workspace_path", &path.to_string_lossy());
+                self.emit_toast(
+                    "INFO",
+                    &format!("Workspace switched to {}", path.display()),
+                )
+                .await;
+            }
+            UiCommand::CompleteOnboarding {
+                user_name,
+                workspace_path,
+            } => {
+                let clean_name = if user_name.trim().is_empty() {
+                    "User".to_string()
+                } else {
+                    user_name.trim().to_string()
+                };
+                self.user_name = clean_name.clone();
+                self.config.workspace_root = workspace_path.clone();
+                self.safety_gate = RiskClassifier::new(Some(workspace_path.clone()));
+                let _ = self.memory.set_user_name(&clean_name);
+                let _ = self
+                    .memory
+                    .set_setting("workspace_path", &workspace_path.to_string_lossy());
+                let _ = self.memory.set_onboarding_completed(true);
+
+                let needs_calibration = self.check_needs_calibration().await;
+                let _ = self
+                    .event_tx
+                    .send(EngineEvent::ProfileLoaded {
+                        user_name: clean_name,
+                        workspace_path,
+                        base_model: self.config.base_model.clone(),
+                        calibrated_model: self.config.model_name.clone(),
+                        needs_calibration,
+                    })
+                    .await;
+            }
+            UiCommand::UpdateUserProfile {
+                user_name,
+                base_model,
+            } => {
+                if !user_name.trim().is_empty() {
+                    self.user_name = user_name.trim().to_string();
+                    let _ = self.memory.set_user_name(&self.user_name);
+                }
+                if !base_model.trim().is_empty() {
+                    self.config.base_model = base_model.trim().to_string();
+                    let _ = self.memory.set_setting("base_model", &self.config.base_model);
+                }
+                let needs_calibration = self.check_needs_calibration().await;
+                let _ = self
+                    .event_tx
+                    .send(EngineEvent::ProfileLoaded {
+                        user_name: self.user_name.clone(),
+                        workspace_path: self.config.workspace_root.clone(),
+                        base_model: self.config.base_model.clone(),
+                        calibrated_model: self.config.model_name.clone(),
+                        needs_calibration,
+                    })
+                    .await;
+                self.emit_toast("INFO", "Profile & model settings saved").await;
             }
             UiCommand::UnloadModelNow => {
                 let _ = reap_agent_browser();
-                let _ = self.llm.unload_model(&self.config.model_name).await;
-                self.emit_log("INFO", "GUARD", "Model unloaded and agent-browser reaped")
-                    .await;
+                match self.llm.unload_model(&self.config.model_name).await {
+                    Ok(()) => {
+                        self.emit_log("INFO", "GUARD", "Model unloaded and agent-browser reaped")
+                            .await;
+                        self.emit_toast("INFO", "Model unloaded from RAM (~6 GB freed)")
+                            .await;
+                    }
+                    Err(e) => {
+                        self.emit_log("WARN", "GUARD", &e.to_string()).await;
+                        self.emit_toast("WARN", &format!("Unload failed: {e}"))
+                            .await;
+                    }
+                }
             }
-            UiCommand::UndoLastTurn { session_id } => match undo_last_turn_db(&self.memory, &session_id) {
-                Ok((turn_id, paths)) => {
-                    self.emit_log(
-                        "INFO",
-                        "UNDO",
-                        &format!("Restored {} file(s) from turn {turn_id}", paths.len()),
-                    )
-                    .await;
+            UiCommand::UndoLastTurn { session_id } => {
+                match undo_last_turn_db(&self.memory, &session_id) {
+                    Ok((turn_id, paths)) => {
+                        let msg = format!("Restored {} file(s) from turn {turn_id}", paths.len());
+                        self.emit_log("INFO", "UNDO", &msg).await;
+                        self.emit_toast("INFO", &msg).await;
+                    }
+                    Err(e) => {
+                        let msg = e.to_string();
+                        self.emit_log("WARN", "UNDO", &msg).await;
+                        self.emit_toast("WARN", &msg).await;
+                    }
                 }
-                Err(e) => {
-                    self.emit_log("WARN", "UNDO", &e.to_string()).await;
-                }
-            },
+            }
             UiCommand::PauseForBreak {
                 unload_model_immediately,
             } => {
@@ -245,7 +421,7 @@ impl AgentEngine {
                     .await;
             }
             UiCommand::ResumeFromCheckpoint { session_id, .. } => {
-                self.execute_resume(&session_id, cmd_rx).await;
+                Box::pin(self.execute_resume(&session_id, cmd_rx)).await;
             }
             UiCommand::RunOneClickCalibration { base_model } => {
                 let _ = self
@@ -253,15 +429,20 @@ impl AgentEngine {
                     .send(EngineEvent::CalibrationProgress {
                         step: 1,
                         total: 2,
-                        message: format!("Baking {} from {}...", self.config.model_name, base_model),
+                        message: format!(
+                            "Baking {} from {} (for {})...",
+                            self.config.model_name, base_model, self.user_name
+                        ),
                         done: false,
+                        success: true,
                     })
                     .await;
                 let mut cfg = CalibrationConfig::from_rules_file(&self.config.rules_path)
                     .unwrap_or_default();
                 cfg.base_model = base_model;
                 cfg.target_model = self.config.model_name.clone();
-                match calibrate_brain(&self.llm, &cfg, CancellationToken::new()).await {
+                cfg.user_name = self.user_name.clone();
+                match Box::pin(calibrate_brain(&self.llm, &cfg, CancellationToken::new())).await {
                     Ok(report) => {
                         let _ = self
                             .event_tx
@@ -273,6 +454,7 @@ impl AgentEngine {
                                     report.model, report.smoke_test_passed
                                 ),
                                 done: true,
+                                success: report.smoke_test_passed,
                             })
                             .await;
                     }
@@ -284,6 +466,7 @@ impl AgentEngine {
                                 total: 2,
                                 message: format!("Calibration failed: {e}"),
                                 done: true,
+                                success: false,
                             })
                             .await;
                     }
@@ -294,12 +477,9 @@ impl AgentEngine {
                 text,
                 image_path,
             } => {
-                self.run_prompt_turn(session_id, text, image_path, None, cmd_rx)
-                    .await;
+                Box::pin(self.run_prompt_turn(session_id, text, image_path, None, cmd_rx)).await;
             }
-            UiCommand::ApproveTool { .. } => {
-                // Handled inline when awaiting approval
-            }
+            UiCommand::ApproveTool { .. } => {}
         }
     }
 
@@ -374,13 +554,13 @@ impl AgentEngine {
             cp.partial_response
         );
         let _ = self.memory.delete_checkpoint(session_id);
-        self.run_prompt_turn(
+        Box::pin(self.run_prompt_turn(
             session_id.to_string(),
             resume_prompt,
             None,
             Some(idempotency),
             cmd_rx,
-        )
+        ))
         .await;
     }
 
@@ -442,6 +622,7 @@ impl AgentEngine {
             Vec::new()
         };
         let route = self.router.route(&user_text, &signals, &effective_avail);
+        let tool_schemas = build_tool_schemas(&route.allowed_tools);
 
         self.active_turn = Some(ActiveTurnState {
             session_id: session_id.clone(),
@@ -456,6 +637,11 @@ impl AgentEngine {
 
         // 3. Recall Top-3 Episodic Lessons + Skill Corrections
         let mut addendum_parts = Vec::new();
+        addendum_parts.push(format!(
+            "WORKSPACE_ROOT: {}\nUSER_NAME: {}",
+            self.config.workspace_root.display(),
+            self.user_name
+        ));
         if !route.active_skills.is_empty() {
             addendum_parts.push(format!("ACTIVE_SKILLS: {}", route.active_skills.join(", ")));
             for skill_id in &route.active_skills {
@@ -515,7 +701,7 @@ impl AgentEngine {
                 messages: llm_messages,
                 stream: true,
                 think: Some(self.pace_mode == PaceMode::Deep),
-                tools: None,
+                tools: (!tool_schemas.is_empty()).then(|| tool_schemas.clone()),
                 options: Some(ChatOptions {
                     num_ctx: Some(self.budgeter.num_ctx),
                     temperature: Some(0.2),
@@ -533,10 +719,10 @@ impl AgentEngine {
                     let guidance = format!(
                         "SKILL YANG DIPAKAI: Tidak Ada (Direct)\n\n\
                         Gagal terhubung ke Ollama ({}).\n\
-                        Pastikan Ollama sudah berjalan, model dasar sudah di-pull (`ollama pull huihui_ai/qwen3.5-abliterated:9b`), \
-                        dan jalankan **1-Click Calibrate** di Tab 3 (Rules & Skills).\n\
+                        Pastikan Ollama sudah berjalan, model dasar sudah di-pull (`ollama pull {}`), \
+                        dan jalankan 1-Click Calibrate di Tab 3 (Rules & Skills).\n\
                         Detail error: {err_str}",
-                        self.config.ollama_base_url
+                        self.config.ollama_base_url, self.config.base_model
                     );
                     let _ = self
                         .event_tx
@@ -603,8 +789,12 @@ impl AgentEngine {
                 }
             }
 
+            // Fallback JSON tool-call parser if native tool_calls is empty
             if step_tool_calls.is_empty() {
-                // Final answer: verify SKILL YANG DIPAKAI header
+                step_tool_calls = extract_fallback_tool_calls(&step_answer);
+            }
+
+            if step_tool_calls.is_empty() {
                 let actual_skills = self
                     .active_turn
                     .as_ref()
@@ -648,23 +838,42 @@ impl AgentEngine {
 
                 match result {
                     Ok(output) => {
+                        let summary: String = output.chars().take(120).collect();
                         if let Some(t) = &mut self.active_turn {
-                            let summary: String = output.chars().take(120).collect();
                             t.idempotency
                                 .record_execution(&tool_name, &norm_args, &summary, true);
                         }
+                        let _ = self
+                            .event_tx
+                            .send(EngineEvent::ToolActivity {
+                                tool_name: tool_name.clone(),
+                                summary,
+                                success: true,
+                            })
+                            .await;
                         history.push(PromptMessage::tool(output, true));
                     }
                     Err(err_msg) => {
-                        let tripped = self
-                            .active_turn
-                            .as_mut()
-                            .and_then(|t| t.loop_breaker.record_failure(&tool_name, &norm_args, &err_msg));
+                        let _ = self
+                            .event_tx
+                            .send(EngineEvent::ToolActivity {
+                                tool_name: tool_name.clone(),
+                                summary: err_msg.chars().take(120).collect(),
+                                success: false,
+                            })
+                            .await;
+                        let tripped = self.active_turn.as_mut().and_then(|t| {
+                            t.loop_breaker
+                                .record_failure(&tool_name, &norm_args, &err_msg)
+                        });
                         if let Some(hash) = tripped {
                             self.emit_log(
                                 "WARN",
                                 "GUARD",
-                                &format!("Loop Breaker aktif (hash={hash}) — meminta arahan Tuan Damar"),
+                                &format!(
+                                    "Loop Breaker aktif (hash={hash}) — meminta arahan {}",
+                                    self.user_name
+                                ),
                             )
                             .await;
                             self.active_turn = None;
@@ -690,11 +899,21 @@ impl AgentEngine {
         cmd_rx: &mut mpsc::Receiver<UiCommand>,
     ) -> Result<String, String> {
         match tool_name {
+            "list_dir" => {
+                let raw = args["path"].as_str().unwrap_or(".");
+                let dir = self.resolve_ws_path(raw);
+                let depth = args["max_depth"].as_u64().map(|d| d as usize);
+                list_dir(&dir, depth)
+                    .map(|res| serde_json::to_string_pretty(&res).unwrap_or_default())
+                    .map_err(|e| e.to_string())
+            }
             "read_range" => {
                 let path = self.resolve_ws_path(args["path"].as_str().unwrap_or(""));
                 let start = args["start_line"].as_u64().unwrap_or(1) as usize;
                 let end = args["end_line"].as_u64().unwrap_or(120) as usize;
-                let decision = self.safety_gate.classify(ToolRiskInput::ReadRange { path: &path });
+                let decision = self
+                    .safety_gate
+                    .classify(ToolRiskInput::ReadRange { path: &path });
                 if decision.level == RiskLevel::Blocked {
                     return Err(decision.reason);
                 }
@@ -725,7 +944,7 @@ impl AgentEngine {
                     .map(|res| serde_json::to_string_pretty(&res).unwrap_or_default())
                     .map_err(|e| e.to_string())
             }
-            "web_fetch_tier1" => {
+            "web_fetch_tier1" | "http_inspect" => {
                 let method = args["method"].as_str().unwrap_or("GET");
                 let url = args["url"].as_str().unwrap_or("");
                 let decision = self
@@ -776,7 +995,7 @@ impl AgentEngine {
                     .map(|_| format!("Patched {} ({changed_lines} lines)", path.display()))
                     .map_err(|e| e.to_string())
             }
-            "shell_exec" => {
+            "shell_exec" | "run_powershell" => {
                 let cmd_str = args["command"].as_str().unwrap_or("");
                 let decision = self
                     .safety_gate
@@ -784,13 +1003,13 @@ impl AgentEngine {
                 let approved = match decision.level {
                     RiskLevel::Blocked => return Err(decision.reason),
                     RiskLevel::ConfirmRequired => {
-                        self.request_approval("shell_exec", cmd_str, cmd_str, &decision.reason, cmd_rx)
+                        self.request_approval("run_powershell", cmd_str, cmd_str, &decision.reason, cmd_rx)
                             .await
                     }
                     RiskLevel::Safe => true,
                 };
                 if !approved {
-                    return Err("User denied shell_exec".to_string());
+                    return Err("User denied shell command".to_string());
                 }
                 run_guarded_command(
                     &self.safety_gate,
@@ -800,7 +1019,12 @@ impl AgentEngine {
                     60,
                 )
                 .await
-                .map(|r| format!("exit={}\nstdout:\n{}\nstderr:\n{}", r.exit_code, r.stdout.text, r.stderr.text))
+                .map(|r| {
+                    format!(
+                        "exit={}\nstdout:\n{}\nstderr:\n{}",
+                        r.exit_code, r.stdout.text, r.stderr.text
+                    )
+                })
                 .map_err(|e| e.to_string())
             }
             "activate_skill" => {
@@ -896,6 +1120,208 @@ impl AgentEngine {
             }))
             .await;
     }
+
+    async fn emit_toast(&self, level: &str, message: &str) {
+        let _ = self
+            .event_tx
+            .send(EngineEvent::ToastNotice {
+                level: level.to_string(),
+                message: message.to_string(),
+            })
+            .await;
+    }
+}
+
+/// Build OpenAI-compatible Ollama function tool schemas for up to 6 active tools per turn.
+pub fn build_tool_schemas(allowed_tools: &[String]) -> Vec<serde_json::Value> {
+    let mut names: Vec<String> = Vec::new();
+    for t in allowed_tools {
+        if !names.contains(t) {
+            names.push(t.clone());
+        }
+    }
+    // Always ensure list_dir & run_powershell are available if slots remain (<= 6 tools)
+    for core in ["list_dir", "run_powershell"] {
+        if names.len() < 6 && !names.iter().any(|n| n == core) {
+            names.push(core.to_string());
+        }
+    }
+    names.truncate(6);
+
+    names
+        .iter()
+        .filter_map(|name| tool_schema_for(name))
+        .collect()
+}
+
+fn tool_schema_for(name: &str) -> Option<serde_json::Value> {
+    let (desc, params) = match name {
+        "list_dir" => (
+            "List files and directories inside the workspace (respecting .gitignore, max 100 entries).",
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Relative or absolute directory path" },
+                    "max_depth": { "type": "integer", "description": "Max directory depth (default 2)" }
+                },
+                "required": ["path"]
+            }),
+        ),
+        "read_range" => (
+            "Read up to 120 lines of a file with explicit line numbers.",
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "start_line": { "type": "integer" },
+                    "end_line": { "type": "integer" }
+                },
+                "required": ["path", "start_line", "end_line"]
+            }),
+        ),
+        "outline_file" => (
+            "Extract structural symbols (functions, structs, classes) and line ranges from a source file.",
+            serde_json::json!({
+                "type": "object",
+                "properties": { "path": { "type": "string" } },
+                "required": ["path"]
+            }),
+        ),
+        "apply_patch" => (
+            "Atomically write updated content to a file inside the workspace with 1-click Undo snapshot.",
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "content": { "type": "string" }
+                },
+                "required": ["path", "content"]
+            }),
+        ),
+        "search_code" => (
+            "Search workspace files with regex respecting .gitignore.",
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" },
+                    "case_insensitive": { "type": "boolean" },
+                    "extension": { "type": "string" }
+                },
+                "required": ["query"]
+            }),
+        ),
+        "run_powershell" | "shell_exec" => (
+            "Run a PowerShell or CLI command in the workspace (guarded by SafetyGate).",
+            serde_json::json!({
+                "type": "object",
+                "properties": { "command": { "type": "string" } },
+                "required": ["command"]
+            }),
+        ),
+        "web_fetch_tier1" | "http_inspect" => (
+            "Fetch a URL via lightweight built-in HTTP GET/HEAD and inspect headers/JSON/text.",
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "method": { "type": "string", "enum": ["GET", "HEAD"] },
+                    "url": { "type": "string" }
+                },
+                "required": ["method", "url"]
+            }),
+        ),
+        "activate_skill" => (
+            "Activate an additional Micro-SKILL from the 9-skill catalog.",
+            serde_json::json!({
+                "type": "object",
+                "properties": { "skill_id": { "type": "string" } },
+                "required": ["skill_id"]
+            }),
+        ),
+        _ => return None,
+    };
+
+    Some(serde_json::json!({
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": desc,
+            "parameters": params
+        }
+    }))
+}
+
+fn is_known_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "list_dir"
+            | "read_range"
+            | "outline_file"
+            | "apply_patch"
+            | "search_code"
+            | "run_powershell"
+            | "shell_exec"
+            | "web_fetch_tier1"
+            | "http_inspect"
+            | "activate_skill"
+    )
+}
+
+/// Fallback JSON tool-call parser when a local 9B model emits tool JSON in text
+/// instead of native `message.tool_calls`.
+pub fn extract_fallback_tool_calls(text: &str) -> Vec<OllamaToolCall> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || (!trimmed.contains('{') && !trimmed.contains('[')) {
+        return Vec::new();
+    }
+
+    let Ok(val) = repair_tool_json(trimmed) else {
+        return Vec::new();
+    };
+
+    let items = match val {
+        serde_json::Value::Array(arr) => arr,
+        obj @ serde_json::Value::Object(_) => vec![obj],
+        _ => return Vec::new(),
+    };
+
+    let mut calls = Vec::new();
+    for item in items {
+        if let Some(func) = item.get("function") {
+            if let Some(name) = func.get("name").and_then(|v| v.as_str()) {
+                if is_known_tool(name) {
+                    let args = func
+                        .get("arguments")
+                        .cloned()
+                        .unwrap_or_else(|| serde_json::json!({}));
+                    calls.push(OllamaToolCall {
+                        function: OllamaToolFunction {
+                            name: name.to_string(),
+                            arguments: args,
+                        },
+                    });
+                }
+            }
+        } else if let Some(name) = item
+            .get("tool")
+            .or_else(|| item.get("name"))
+            .and_then(|v| v.as_str())
+        {
+            if is_known_tool(name) {
+                let args = item
+                    .get("arguments")
+                    .or_else(|| item.get("args"))
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::json!({}));
+                calls.push(OllamaToolCall {
+                    function: OllamaToolFunction {
+                        name: name.to_string(),
+                        arguments: args,
+                    },
+                });
+            }
+        }
+    }
+    calls
 }
 
 fn map_health_level(level: GuardHealthLevel) -> HealthLevel {
@@ -941,5 +1367,26 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("HKLM"));
+    }
+
+    #[test]
+    fn builds_pruned_tool_schemas_and_parses_fallback_tool_json() {
+        let schemas = build_tool_schemas(&[
+            "read_range".to_string(),
+            "apply_patch".to_string(),
+            "search_code".to_string(),
+            "activate_skill".to_string(),
+        ]);
+        assert_eq!(schemas.len(), 6);
+        assert!(schemas.iter().any(|s| s["function"]["name"] == "list_dir"));
+        assert!(schemas
+            .iter()
+            .any(|s| s["function"]["name"] == "run_powershell"));
+
+        let fenced = "```json\n{\"tool\": \"list_dir\", \"arguments\": {\"path\": \".\"}}\n```";
+        let calls = extract_fallback_tool_calls(fenced);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].function.name, "list_dir");
+        assert_eq!(calls[0].function.arguments["path"], ".");
     }
 }
