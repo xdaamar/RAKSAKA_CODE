@@ -23,8 +23,7 @@
   <a href="#key-features">Key Features</a> &bull;
   <a href="#9-default-mece-micro-skills">9 MECE Skills</a> &bull;
   <a href="#quick-start">Quick Start</a> &bull;
-  <a href="PRD.md">PRD v1.0</a> &bull;
-  <a href="ARCHITECTURE.md">Architecture</a>
+  <a href="#project-structure">Project Structure</a>
 </p>
 
 ---
