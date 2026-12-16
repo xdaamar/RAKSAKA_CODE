@@ -41,6 +41,26 @@ pub fn measure_button_width(hdc: HDC, font: HFONT, label: &str, min_pad: i32) ->
     }
 }
 
+pub fn draw_text_line_flags(
+    hdc: HDC,
+    rect: &RECT,
+    text: &str,
+    font: HFONT,
+    color: COLORREF,
+    flags: windows::Win32::Graphics::Gdi::DRAW_TEXT_FORMAT,
+) {
+    unsafe {
+        let old_font = SelectObject(hdc, font);
+        let _ = SetBkMode(hdc, TRANSPARENT);
+        let _ = SetTextColor(hdc, color);
+        let mut r = *rect;
+        let mut w = wide(text);
+        let len = w.len() - 1;
+        let _ = DrawTextW(hdc, &mut w[..len], &mut r, flags);
+        SelectObject(hdc, old_font);
+    }
+}
+
 pub fn draw_text_line(
     hdc: HDC,
     rect: &RECT,

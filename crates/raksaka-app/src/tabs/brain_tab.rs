@@ -17,42 +17,54 @@ pub fn draw_brain_tab(
     let pad = 16;
     let mut y = HEADER_TOTAL_HEIGHT + 12;
 
-    // 1. Calibration & Profile Card
+    // 1. Profile & Calibration Card
     let cal_rect = RECT {
         left: pad,
         top: y,
         right: width - pad,
-        bottom: y + 78,
+        bottom: y + 112,
     };
     draw_card(hdc, &cal_rect, theme.brush_card, theme.brush_border);
-    let cal_lbl = "⚡ 1-Click Calibrate & Bake";
-    let cal_w = measure_button_width(hdc, theme.font_ui_small, cal_lbl, 12);
 
     draw_text_line(
         hdc,
         &RECT {
             left: cal_rect.left + 12,
             top: cal_rect.top + 8,
-            right: cal_rect.right - cal_w - 20,
+            right: cal_rect.right - 12,
             bottom: cal_rect.top + 28,
         },
         &format!(
-            "Global Constitution & Brain Calibration ({} → {})",
-            state.base_model, state.model_name
+            "Profil & Brain Calibration — User: {}  |  Model: {} → {}",
+            state.user_name, state.base_model, state.model_name
         ),
         theme.font_ui_bold,
         colors::TEXT_PRIMARY,
         false,
     );
-    let cal_msg = state.calibration_status.clone().unwrap_or_else(|| {
-        format!(
-            "User: {} · Workspace: {} · Wajib header SKILL YANG DIPAKAI:",
-            state.user_name,
-            state.workspace_path.display()
-        )
-    });
+
+    let ws_line = format!("Workspace aktif: {}", state.workspace_path.display());
+    draw_text_line(
+        hdc,
+        &RECT {
+            left: cal_rect.left + 12,
+            top: cal_rect.top + 30,
+            right: cal_rect.right - 12,
+            bottom: cal_rect.top + 48,
+        },
+        &ws_line,
+        theme.font_ui_small,
+        colors::INLINE_CODE,
+        false,
+    );
+
+    let cal_msg = state.calibration_status.as_deref().unwrap_or(
+        "Status: Siap kalibrasi 1-klik (0 MB duplikasi GGUF, KV-Cache 0ms, wajib header SKILL YANG DIPAKAI:).",
+    );
     let cal_color = if state.calibration_failed {
         colors::ACCENT_RED
+    } else if !state.needs_calibration {
+        colors::ACCENT_GREEN
     } else {
         colors::TEXT_SECONDARY
     };
@@ -60,23 +72,41 @@ pub fn draw_brain_tab(
         hdc,
         &RECT {
             left: cal_rect.left + 12,
-            top: cal_rect.top + 36,
-            right: cal_rect.right - cal_w - 20,
-            bottom: cal_rect.top + 58,
+            top: cal_rect.top + 50,
+            right: cal_rect.right - 12,
+            bottom: cal_rect.top + 68,
         },
-        &cal_msg,
+        cal_msg,
         theme.font_ui_small,
         cal_color,
         false,
     );
+
+    // Interactive action bar in Profile & Calibration card (all auto-measured)
+    let btn_y = cal_rect.top + 74;
+    let btn_h = 28;
+    let mut bx = cal_rect.left + 12;
+
+    let name_lbl = "Ganti Nama";
+    let name_w = measure_button_width(hdc, theme.font_ui_small, name_lbl, 10);
     draw_button(
         hdc,
-        RECT {
-            left: cal_rect.right - cal_w - 12,
-            top: cal_rect.top + 22,
-            right: cal_rect.right - 12,
-            bottom: cal_rect.top + 52,
-        },
+        RECT { left: bx, top: btn_y, right: bx + name_w, bottom: btn_y + btn_h },
+        name_lbl,
+        theme.brush_bg,
+        theme.brush_border,
+        colors::TEXT_PRIMARY,
+        theme,
+        HitAction::EditUserProfile,
+        hits,
+    );
+    bx += name_w + 8;
+
+    let cal_lbl = "⚡ 1-Click Calibrate & Bake";
+    let cal_w = measure_button_width(hdc, theme.font_ui_small, cal_lbl, 12);
+    draw_button(
+        hdc,
+        RECT { left: bx, top: btn_y, right: bx + cal_w, bottom: btn_y + btn_h },
         cal_lbl,
         theme.brush_bg,
         theme.brush_green,
@@ -85,40 +115,13 @@ pub fn draw_brain_tab(
         HitAction::RunCalibration,
         hits,
     );
-    y += 90;
-
-    // 2. 9 Default MECE Micro-Skills Manager
-    let list_rect = RECT {
-        left: pad,
-        top: y,
-        right: width - pad,
-        bottom: (height - 14).max(y + 120),
-    };
-    draw_card(hdc, &list_rect, theme.brush_card, theme.brush_border);
+    bx += cal_w + 8;
 
     let reprobe_lbl = "Cek Ulang CLI";
     let reprobe_w = measure_button_width(hdc, theme.font_ui_small, reprobe_lbl, 10);
-    draw_text_line(
-        hdc,
-        &RECT {
-            left: list_rect.left + 12,
-            top: list_rect.top + 10,
-            right: list_rect.right - reprobe_w - 20,
-            bottom: list_rect.top + 32,
-        },
-        "9 Default MECE Micro-Skills (Max <= 2 Skill & <= 6 Tool per Turn)",
-        theme.font_ui_bold,
-        colors::TEXT_PRIMARY,
-        false,
-    );
     draw_button(
         hdc,
-        RECT {
-            left: list_rect.right - reprobe_w - 12,
-            top: list_rect.top + 8,
-            right: list_rect.right - 12,
-            bottom: list_rect.top + 32,
-        },
+        RECT { left: bx, top: btn_y, right: bx + reprobe_w, bottom: btn_y + btn_h },
         reprobe_lbl,
         theme.brush_bg,
         theme.brush_border,
@@ -127,8 +130,47 @@ pub fn draw_brain_tab(
         HitAction::ReprobeSkills,
         hits,
     );
+    bx += reprobe_w + 8;
 
-    let mut sy = list_rect.top + 42;
+    let env_lbl = "Salin Env Optimasi Ollama";
+    let env_w = measure_button_width(hdc, theme.font_ui_small, env_lbl, 10);
+    draw_button(
+        hdc,
+        RECT { left: bx, top: btn_y, right: bx + env_w, bottom: btn_y + btn_h },
+        env_lbl,
+        theme.brush_bg,
+        theme.brush_border,
+        colors::INLINE_CODE,
+        theme,
+        HitAction::CopyOllamaEnv,
+        hits,
+    );
+    y += 124;
+
+    // 2. 9 Default MECE Micro-Skills Interactive List
+    let list_rect = RECT {
+        left: pad,
+        top: y,
+        right: width - pad,
+        bottom: (height - 14).max(y + 120),
+    };
+    draw_card(hdc, &list_rect, theme.brush_card, theme.brush_border);
+
+    draw_text_line(
+        hdc,
+        &RECT {
+            left: list_rect.left + 12,
+            top: list_rect.top + 10,
+            right: list_rect.right - 12,
+            bottom: list_rect.top + 32,
+        },
+        "9 Default MECE Micro-Skills (Max <= 2 Skill & <= 6 Tool per Turn)",
+        theme.font_ui_bold,
+        colors::TEXT_PRIMARY,
+        false,
+    );
+
+    let mut sy = list_rect.top + 40;
     let row_h = 34;
     for skill in &state.skills {
         if sy + row_h > list_rect.bottom - 8 {
@@ -147,7 +189,7 @@ pub fn draw_brain_tab(
             &RECT {
                 left: row_rect.left + 10,
                 top: row_rect.top,
-                right: row_rect.left + 170,
+                right: row_rect.left + 165,
                 bottom: row_rect.bottom,
             },
             &skill.id,
@@ -155,12 +197,18 @@ pub fn draw_brain_tab(
             colors::INLINE_CODE,
             true,
         );
+
+        let toggle_lbl = if skill.enabled { "ON" } else { "OFF" };
+        let toggle_w = measure_button_width(hdc, theme.font_ui_small, toggle_lbl, 12);
+        let cli_lbl = if skill.cli_available { "Ready" } else { "Missing CLI" };
+        let cli_w = measure_button_width(hdc, theme.font_ui_small, cli_lbl, 10);
+
         draw_text_line(
             hdc,
             &RECT {
-                left: row_rect.left + 175,
+                left: row_rect.left + 170,
                 top: row_rect.top,
-                right: row_rect.right - 220,
+                right: row_rect.right - toggle_w - cli_w - 24,
                 bottom: row_rect.bottom,
             },
             &skill.domain,
@@ -169,25 +217,27 @@ pub fn draw_brain_tab(
             true,
         );
 
-        let cli_lbl = if skill.cli_available { "CLI ✓" } else { "Missing CLI" };
-        let cli_col = if skill.cli_available { colors::ACCENT_GREEN } else { colors::ACCENT_YELLOW };
+        let cli_rect = RECT {
+            left: row_rect.right - toggle_w - cli_w - 16,
+            top: row_rect.top + 4,
+            right: row_rect.right - toggle_w - 16,
+            bottom: row_rect.bottom - 4,
+        };
+        draw_card(
+            hdc,
+            &cli_rect,
+            theme.brush_card,
+            if skill.cli_available { theme.brush_green } else { theme.brush_yellow },
+        );
         draw_text_line(
             hdc,
-            &RECT {
-                left: row_rect.right - 210,
-                top: row_rect.top,
-                right: row_rect.right - 105,
-                bottom: row_rect.bottom,
-            },
+            &RECT { left: cli_rect.left + 8, top: cli_rect.top, right: cli_rect.right - 6, bottom: cli_rect.bottom },
             cli_lbl,
             theme.font_ui_small,
-            cli_col,
+            if skill.cli_available { colors::ACCENT_GREEN } else { colors::ACCENT_YELLOW },
             true,
         );
 
-        let toggle_lbl = if skill.enabled { "Aktif" } else { "Nonaktif" };
-        let toggle_w = measure_button_width(hdc, theme.font_ui_small, toggle_lbl, 10);
-        let toggle_col = if skill.enabled { colors::ACCENT_GREEN } else { colors::TEXT_SECONDARY };
         draw_button(
             hdc,
             RECT {
@@ -198,8 +248,8 @@ pub fn draw_brain_tab(
             },
             toggle_lbl,
             theme.brush_card,
-            theme.brush_border,
-            toggle_col,
+            if skill.enabled { theme.brush_green } else { theme.brush_border },
+            if skill.enabled { colors::ACCENT_GREEN } else { colors::TEXT_SECONDARY },
             theme,
             HitAction::ToggleSkill(skill.id.clone()),
             hits,

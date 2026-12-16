@@ -1,10 +1,89 @@
 use windows::Win32::Foundation::RECT;
-use windows::Win32::Graphics::Gdi::{LineTo, MoveToEx, SelectObject, HDC, HPEN};
+use windows::Win32::Graphics::Gdi::{FillRect, LineTo, MoveToEx, SelectObject, HDC, HPEN};
 
 use crate::theme::{colors, ThemeResources};
 use crate::widgets::{draw_card, draw_text_line};
 
-/// Draw a lightweight ring-buffer sparkline graph in GDI (zero heap allocations).
+/// Draw a Kali/`btop`-style segmented vertical-block progress bar.
+pub fn draw_btop_segmented_bar(
+    hdc: HDC,
+    rect: RECT,
+    label: &str,
+    value_text: &str,
+    ratio: f32,
+    theme: &ThemeResources,
+) {
+    draw_card(hdc, &rect, theme.brush_bg, theme.brush_border);
+
+    let clamped = ratio.clamp(0.0, 1.0);
+    let label_rect = RECT {
+        left: rect.left + 8,
+        top: rect.top + 2,
+        right: rect.left + 130,
+        bottom: rect.top + 20,
+    };
+    draw_text_line(
+        hdc,
+        &label_rect,
+        label,
+        theme.font_ui_small,
+        colors::TEXT_SECONDARY,
+        false,
+    );
+
+    let val_color = if clamped >= 0.85 {
+        colors::ACCENT_RED
+    } else if clamped >= 0.65 {
+        colors::ACCENT_YELLOW
+    } else {
+        colors::ACCENT_GREEN
+    };
+    let val_rect = RECT {
+        left: rect.left + 132,
+        top: rect.top + 2,
+        right: rect.right - 8,
+        bottom: rect.top + 20,
+    };
+    draw_text_line(hdc, &val_rect, value_text, theme.font_code, val_color, false);
+
+    // Segmented neon blocks track
+    let track = RECT {
+        left: rect.left + 8,
+        top: rect.top + 22,
+        right: rect.right - 8,
+        bottom: rect.bottom - 5,
+    };
+    draw_card(hdc, &track, theme.brush_code, theme.brush_border);
+
+    let inner_w = (track.right - track.left - 4).max(10);
+    let segments = 24;
+    let gap = 2;
+    let seg_w = ((inner_w - gap * (segments - 1)) / segments).max(2);
+    let active_count = ((clamped * segments as f32).round() as i32).clamp(0, segments);
+
+    for i in 0..active_count {
+        let sx = track.left + 2 + i * (seg_w + gap);
+        let seg_rect = RECT {
+            left: sx,
+            top: track.top + 2,
+            right: (sx + seg_w).min(track.right - 2),
+            bottom: track.bottom - 2,
+        };
+        let seg_ratio = (i + 1) as f32 / segments as f32;
+        let brush = if seg_ratio >= 0.85 {
+            theme.brush_red
+        } else if seg_ratio >= 0.65 {
+            theme.brush_yellow
+        } else {
+            theme.brush_green
+        };
+        unsafe {
+            let _ = FillRect(hdc, &seg_rect, brush);
+        }
+    }
+}
+
+/// Draw a lightweight ring-buffer sparkline graph in GDI with `btop`-style gridlines.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_sparkline(
     hdc: HDC,
@@ -39,12 +118,33 @@ pub fn draw_sparkline(
         right: rect.right - 10,
         bottom: rect.bottom - 8,
     };
-    if samples.len() < 2 || plot.right <= plot.left || plot.bottom <= plot.top {
+    if plot.right <= plot.left || plot.bottom <= plot.top {
         return;
     }
 
     let plot_w = (plot.right - plot.left) as f32;
     let plot_h = (plot.bottom - plot.top) as f32;
+
+    // Subtle btop-style horizontal & vertical gridlines
+    unsafe {
+        let old_pen = SelectObject(hdc, theme.pen_border);
+        for frac in [0.25_f32, 0.5, 0.75] {
+            let gy = plot.bottom - (frac * plot_h) as i32;
+            let _ = MoveToEx(hdc, plot.left, gy, None);
+            let _ = LineTo(hdc, plot.right, gy);
+        }
+        for frac in [0.25_f32, 0.5, 0.75] {
+            let gx = plot.left + (frac * plot_w) as i32;
+            let _ = MoveToEx(hdc, gx, plot.top, None);
+            let _ = LineTo(hdc, gx, plot.bottom);
+        }
+        SelectObject(hdc, old_pen);
+    }
+
+    if samples.len() < 2 {
+        return;
+    }
+
     let denom = max_val.max(1.0);
     let step_x = plot_w / (samples.len() - 1) as f32;
 

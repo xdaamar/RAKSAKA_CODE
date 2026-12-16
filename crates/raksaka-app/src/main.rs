@@ -477,7 +477,9 @@ unsafe extern "system" fn main_wnd_proc(
                     ActiveTab::Workspace => {
                         draw_workspace_tab(mem_dc, w, h, state, theme, &mut chat_hits, &mut chrome_hits)
                     }
-                    ActiveTab::Monitor => draw_monitor_tab(mem_dc, w, h, state, theme),
+                    ActiveTab::Monitor => {
+                        draw_monitor_tab(mem_dc, w, h, state, theme, &mut chrome_hits)
+                    }
                     ActiveTab::RulesSkills => {
                         draw_brain_tab(mem_dc, w, h, state, theme, &mut chrome_hits)
                     }
@@ -722,14 +724,65 @@ fn handle_hit_action(hwnd: HWND, ctx_rc: &SharedCtx, action: HitAction) {
                     raw_name.trim().to_string()
                 };
                 ctx.state.user_name = user_name.clone();
+                let was_editing = ctx.state.editing_profile;
                 ctx.state.onboarding_required = false;
+                ctx.state.editing_profile = false;
                 let ws = ctx.state.workspace_path.clone();
-                let _ = ctx.cmd_tx.send(UiCommand::CompleteOnboarding {
-                    user_name,
-                    workspace_path: ws,
-                });
+                let base_model = ctx.state.base_model.clone();
+                if was_editing {
+                    let _ = ctx.cmd_tx.send(UiCommand::UpdateUserProfile {
+                        user_name,
+                        base_model,
+                    });
+                } else {
+                    let _ = ctx.cmd_tx.send(UiCommand::CompleteOnboarding {
+                        user_name,
+                        workspace_path: ws,
+                    });
+                }
             }
             sync_child_controls(hwnd, ctx_rc);
+            unsafe {
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+        }
+        HitAction::EditUserProfile => {
+            {
+                let mut ctx = ctx_rc.borrow_mut();
+                ctx.state.editing_profile = true;
+                ctx.state.onboarding_required = true;
+                ctx.state.active_tab = ActiveTab::Workspace;
+                let w_name = wide(&ctx.state.user_name);
+                unsafe {
+                    let _ = SetWindowTextW(ctx.onboarding_edit_hwnd, PCWSTR(w_name.as_ptr()));
+                }
+            }
+            sync_child_controls(hwnd, ctx_rc);
+            unsafe {
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+        }
+        HitAction::CopyOllamaEnv => {
+            let env_cmds = "setx OLLAMA_FLASH_ATTENTION 1\r\nsetx OLLAMA_KV_CACHE_TYPE q8_0\r\nsetx OLLAMA_MAX_LOADED_MODELS 1";
+            copy_text_to_clipboard(hwnd, env_cmds);
+            let mut ctx = ctx_rc.borrow_mut();
+            ctx.state.toast_level = "INFO".to_string();
+            ctx.state.toast_message = Some(
+                "Perintah optimasi Ollama (FLASH_ATTENTION, q8_0, MAX_LOADED=1) disalin ke Clipboard."
+                    .to_string(),
+            );
+            unsafe {
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+        }
+        HitAction::SetLogFilter(filter) => {
+            ctx_rc.borrow_mut().state.log_filter = filter;
+            unsafe {
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+        }
+        HitAction::ClearLogs => {
+            ctx_rc.borrow_mut().state.logs.clear();
             unsafe {
                 let _ = InvalidateRect(hwnd, None, false);
             }

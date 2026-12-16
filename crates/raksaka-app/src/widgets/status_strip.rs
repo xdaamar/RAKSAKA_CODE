@@ -1,11 +1,13 @@
 use raksaka_core::events::{HealthLevel, TempSource};
 use windows::Win32::Foundation::RECT;
-use windows::Win32::Graphics::Gdi::HDC;
+use windows::Win32::Graphics::Gdi::{
+    DT_END_ELLIPSIS, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, HDC,
+};
 
 use crate::app_state::{ActiveTab, AppState, HitAction, HitTarget};
 use crate::theme::{colors, ThemeResources};
 use crate::widgets::{
-    color_for_health, draw_button, draw_card, draw_text_centered, draw_text_line, fill_rect,
+    color_for_health, draw_button, draw_card, draw_text_centered, draw_text_line_flags, fill_rect,
     measure_button_width,
 };
 
@@ -80,9 +82,9 @@ pub fn draw_header(
         HitAction::PickWorkspaceFolder,
         hits,
     );
-    x += ws_w + 14;
+    let left_used = ws_rect.right + 16;
 
-    // Compact live status strip on the right
+    // Compact right-aligned status pill with DT_RIGHT | DT_END_ELLIPSIS (never clips off-screen)
     let health_label = match state.hardware.health_level {
         HealthLevel::Normal => "● Normal",
         HealthLevel::Advisory => "● Advisory",
@@ -97,47 +99,27 @@ pub fn draw_header(
         (Some(t), _) => format!("{t:.0}°C"),
         (None, _) => "--°C".to_string(),
     };
-
     let vision_str = if state.model_vision_supported { "V✓" } else { "V✗" };
     let status_text = format!(
-        "RAM {:.1}/{:.1}GB · {} · {} ({}) · {:.1}MB · {:.1}t/s",
-        ram_used_gb,
-        ram_usable_gb,
-        temp_str,
-        state.model_name,
-        vision_str,
+        "{health_label} · RAM {ram_used_gb:.1}/{ram_usable_gb:.1}GB · {temp_str} · {:.1}MB ({vision_str})",
         state.hardware.raksaka_rss_kb as f64 / 1024.0,
-        state.hardware.tokens_per_sec,
     );
 
-    let status_w = measure_button_width(hdc, theme.font_ui_small, &status_text, 6);
-    let health_w = measure_button_width(hdc, theme.font_ui_small, health_label, 6);
-    let right_edge = (width - 12).max(x + 80);
-
-    if right_edge - status_w - health_w > x {
-        let h_rect = RECT {
-            left: right_edge - status_w - health_w,
-            top: 0,
-            right: right_edge - status_w,
-            bottom: HEADER_TOTAL_HEIGHT,
-        };
-        draw_text_line(hdc, &h_rect, health_label, theme.font_ui_small, health_color, true);
-        let s_rect = RECT {
-            left: right_edge - status_w,
-            top: 0,
-            right: right_edge,
-            bottom: HEADER_TOTAL_HEIGHT,
-        };
-        draw_text_line(hdc, &s_rect, &status_text, theme.font_ui_small, colors::TEXT_SECONDARY, true);
-    } else {
-        let h_rect = RECT {
-            left: (right_edge - health_w).max(x),
-            top: 0,
-            right: right_edge,
-            bottom: HEADER_TOTAL_HEIGHT,
-        };
-        draw_text_line(hdc, &h_rect, health_label, theme.font_ui_small, health_color, true);
-    }
+    let right_edge = (width - 14).max(left_used + 40);
+    let status_rect = RECT {
+        left: left_used,
+        top: 0,
+        right: right_edge,
+        bottom: HEADER_TOTAL_HEIGHT,
+    };
+    draw_text_line_flags(
+        hdc,
+        &status_rect,
+        &status_text,
+        theme.font_ui_small,
+        health_color,
+        DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+    );
 
     let div = RECT {
         left: 0,

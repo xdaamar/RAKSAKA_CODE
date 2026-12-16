@@ -22,6 +22,27 @@ pub enum ActiveTab {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogFilter {
+    All,
+    WarnAlert,
+    Vision,
+    Guard,
+    Audit,
+}
+
+impl LogFilter {
+    pub fn matches(&self, entry: &StructuredLogEntry) -> bool {
+        match self {
+            LogFilter::All => true,
+            LogFilter::WarnAlert => matches!(entry.level.as_str(), "WARN" | "ALERT" | "ERROR"),
+            LogFilter::Vision => entry.tag.eq_ignore_ascii_case("VISION"),
+            LogFilter::Guard => entry.tag.eq_ignore_ascii_case("GUARD"),
+            LogFilter::Audit => entry.tag.eq_ignore_ascii_case("AUDIT"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BubbleRole {
     User,
     Assistant,
@@ -171,6 +192,10 @@ pub enum HitAction {
     SelectTab(ActiveTab),
     PickWorkspaceFolder,
     CompleteOnboarding,
+    EditUserProfile,
+    CopyOllamaEnv,
+    SetLogFilter(LogFilter),
+    ClearLogs,
     QuickPrompt(&'static str),
     ToggleThinkingGlobal,
     ToggleThinkingMessage(u64),
@@ -205,6 +230,7 @@ pub struct AppState {
     pub model_vision_supported: bool,
 
     pub onboarding_required: bool,
+    pub editing_profile: bool,
     pub needs_calibration: bool,
     pub calibration_status: Option<String>,
     pub calibration_failed: bool,
@@ -225,6 +251,7 @@ pub struct AppState {
     pub telemetry_history: VecDeque<HardwareSnapshot>,
     pub health_alert: Option<HealthAlertPayload>,
     pub logs: VecDeque<StructuredLogEntry>,
+    pub log_filter: LogFilter,
     pub skills: Vec<SkillRuntimeStatus>,
 
     /// Layered hit targets: chat_hits (lower priority) vs chrome_hits (header/toolbar/composer).
@@ -260,6 +287,7 @@ impl AppState {
             model_vision_supported: true,
 
             onboarding_required: false,
+            editing_profile: false,
             needs_calibration: true,
             calibration_status: None,
             calibration_failed: false,
@@ -280,6 +308,7 @@ impl AppState {
             telemetry_history: VecDeque::with_capacity(MAX_TELEMETRY_SAMPLES),
             health_alert: None,
             logs: VecDeque::with_capacity(MAX_LOG_ENTRIES),
+            log_filter: LogFilter::All,
             skills: Vec::new(),
 
             chat_hit_targets: Vec::new(),

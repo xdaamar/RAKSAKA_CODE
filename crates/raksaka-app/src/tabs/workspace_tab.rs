@@ -1,13 +1,14 @@
 use raksaka_core::events::{AgentLifecycleState, PaceMode};
 use windows::Win32::Foundation::RECT;
-use windows::Win32::Graphics::Gdi::HDC;
+use windows::Win32::Graphics::Gdi::{DT_LEFT, DT_NOPREFIX, DT_PATH_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, HDC};
 
 use crate::app_state::{AppState, HitAction, HitTarget};
 use crate::theme::{banner_target_rect, colors, ThemeResources};
 use crate::widgets::chat_view::draw_chat_viewport;
 use crate::widgets::status_strip::HEADER_TOTAL_HEIGHT;
 use crate::widgets::{
-    draw_button, draw_card, draw_text_centered, draw_text_line, measure_button_width,
+    draw_button, draw_card, draw_text_centered, draw_text_line, draw_text_line_flags,
+    measure_button_width,
 };
 
 pub const COMPOSER_CARD_HEIGHT: i32 = 104;
@@ -358,7 +359,7 @@ fn draw_onboarding_screen(
     };
     draw_card(hdc, &ws_box, theme.brush_bg, theme.brush_border);
     let ws_str = state.workspace_path.to_string_lossy();
-    draw_text_line(
+    draw_text_line_flags(
         hdc,
         &RECT {
             left: ws_box.left + 8,
@@ -369,7 +370,7 @@ fn draw_onboarding_screen(
         &ws_str,
         theme.font_ui_small,
         colors::INLINE_CODE,
-        true,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_PATH_ELLIPSIS | DT_NOPREFIX,
     );
 
     draw_button(
