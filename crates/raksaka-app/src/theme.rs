@@ -1,11 +1,17 @@
+use image::imageops::FilterType;
+use image::ImageFormat;
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::COLORREF;
+use windows::Win32::Foundation::{COLORREF, RECT};
 use windows::Win32::Graphics::Gdi::{
-    CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, GetDC, GetDeviceCaps, ReleaseDC,
-    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, FF_DONTCARE,
-    FW_BOLD, FW_NORMAL, FW_SEMIBOLD, HBRUSH, HFONT, HPEN, LOGPIXELSY, OUT_DEFAULT_PRECIS,
+    AlphaBlend, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen, CreateSolidBrush,
+    DeleteDC, DeleteObject, GetDC, GetDeviceCaps, ReleaseDC, SelectObject, AC_SRC_ALPHA,
+    AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, CLEARTYPE_QUALITY,
+    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, FF_DONTCARE, FW_BOLD,
+    FW_NORMAL, FW_SEMIBOLD, HBITMAP, HBRUSH, HDC, HFONT, HPEN, LOGPIXELSY, OUT_DEFAULT_PRECIS,
     PS_SOLID,
 };
+
+const BANNER_PNG_BYTES: &[u8] = include_bytes!("../../../assets/banner.png");
 
 /// Convert `#RRGGBB` components into Win32 `COLORREF` (`0x00BBGGRR`).
 pub const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
@@ -18,7 +24,8 @@ pub mod colors {
 
     pub const BG_PRIMARY: COLORREF = rgb(0x12, 0x14, 0x17); // #121417
     pub const BG_CARD: COLORREF = rgb(0x1A, 0x1D, 0x22); // #1A1D22
-    pub const BG_USER_BUBBLE: COLORREF = rgb(0x1F, 0x25, 0x2E); // subtle tint for user bubble
+    pub const BG_COMPOSER: COLORREF = rgb(0x16, 0x19, 0x1E); // #16191E
+    pub const BG_USER_BUBBLE: COLORREF = rgb(0x1F, 0x25, 0x2E);
     pub const BORDER: COLORREF = rgb(0x2A, 0x2F, 0x37); // #2A2F37
     pub const TEXT_PRIMARY: COLORREF = rgb(0xE6, 0xEA, 0xF0); // #E6EAF0
     pub const TEXT_SECONDARY: COLORREF = rgb(0x8B, 0x94, 0x9E); // #8B949E
@@ -30,10 +37,113 @@ pub mod colors {
     pub const INLINE_CODE: COLORREF = rgb(0x9C, 0xDC, 0xFE); // #9CDCFE
 }
 
-/// Owned GDI brushes, pens, and fonts for zero-leak Dark Slate rendering.
+/// Pre-decoded 32bpp premultiplied-alpha DIB for `assets/banner.png` (~340 KB RAM).
+pub struct BannerBitmap {
+    pub hbitmap: HBITMAP,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl BannerBitmap {
+    pub fn load_default() -> Option<Self> {
+        let img = image::load_from_memory_with_format(BANNER_PNG_BYTES, ImageFormat::Png).ok()?;
+        let target_w: u32 = 440;
+        let target_h: u32 = 195;
+        let resized = img
+            .resize_exact(target_w, target_h, FilterType::Lanczos3)
+            .to_rgba8();
+
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: target_w as i32,
+                biHeight: -(target_h as i32), // top-down DIB
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let mut bits_ptr: *mut core::ffi::c_void = std::ptr::null_mut();
+        let hbitmap = unsafe {
+            CreateDIBSection(None, &bmi, DIB_RGB_COLORS, &mut bits_ptr, None, 0).ok()?
+        };
+        if bits_ptr.is_null() {
+            unsafe {
+                let _ = DeleteObject(hbitmap);
+            }
+            return None;
+        }
+
+        let pixel_count = (target_w * target_h) as usize;
+        let dst = unsafe { std::slice::from_raw_parts_mut(bits_ptr as *mut u8, pixel_count * 4) };
+        let (dst_chunks, _) = dst.as_chunks_mut::<4>();
+        for (src_px, dst_px) in resized.pixels().zip(dst_chunks.iter_mut()) {
+            let [r, g, b, a] = src_px.0;
+            let a_u16 = a as u16;
+            // Win32 AlphaBlend with AC_SRC_ALPHA requires premultiplied BGRA
+            dst_px[0] = ((b as u16 * a_u16 + 127) / 255) as u8;
+            dst_px[1] = ((g as u16 * a_u16 + 127) / 255) as u8;
+            dst_px[2] = ((r as u16 * a_u16 + 127) / 255) as u8;
+            dst_px[3] = a;
+        }
+
+        Some(Self {
+            hbitmap,
+            width: target_w as i32,
+            height: target_h as i32,
+        })
+    }
+
+    pub fn draw_at(&self, hdc: HDC, x: i32, y: i32, draw_w: i32, draw_h: i32) {
+        unsafe {
+            let src_dc = CreateCompatibleDC(hdc);
+            if src_dc.is_invalid() {
+                return;
+            }
+            let old_bmp = SelectObject(src_dc, self.hbitmap);
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            let _ = AlphaBlend(
+                hdc,
+                x,
+                y,
+                draw_w,
+                draw_h,
+                src_dc,
+                0,
+                0,
+                self.width,
+                self.height,
+                blend,
+            );
+            SelectObject(src_dc, old_bmp);
+            let _ = DeleteDC(src_dc);
+        }
+    }
+}
+
+impl Drop for BannerBitmap {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.hbitmap.is_invalid() {
+                let _ = DeleteObject(self.hbitmap);
+            }
+        }
+    }
+}
+
+/// Owned GDI brushes, pens, fonts, and decoded banner DIB for zero-leak Dark Slate rendering.
 pub struct ThemeResources {
     pub brush_bg: HBRUSH,
     pub brush_card: HBRUSH,
+    pub brush_composer: HBRUSH,
     pub brush_user_bubble: HBRUSH,
     pub brush_code: HBRUSH,
     pub brush_border: HBRUSH,
@@ -52,6 +162,8 @@ pub struct ThemeResources {
     pub font_ui_bold: HFONT,  // Segoe UI 10.5pt Bold
     pub font_ui_small: HFONT, // Segoe UI 9pt
     pub font_code: HFONT,     // Cascadia Mono / Consolas 10pt
+
+    pub banner: Option<BannerBitmap>,
 }
 
 impl ThemeResources {
@@ -114,6 +226,7 @@ impl ThemeResources {
             Self {
                 brush_bg: CreateSolidBrush(colors::BG_PRIMARY),
                 brush_card: CreateSolidBrush(colors::BG_CARD),
+                brush_composer: CreateSolidBrush(colors::BG_COMPOSER),
                 brush_user_bubble: CreateSolidBrush(colors::BG_USER_BUBBLE),
                 brush_code: CreateSolidBrush(colors::BG_CODE),
                 brush_border: CreateSolidBrush(colors::BORDER),
@@ -177,6 +290,7 @@ impl ThemeResources {
                     PCWSTR(segoe.as_ptr()),
                 ),
                 font_code,
+                banner: BannerBitmap::load_default(),
             }
         }
     }
@@ -193,6 +307,7 @@ impl Drop for ThemeResources {
         unsafe {
             let _ = DeleteObject(self.brush_bg);
             let _ = DeleteObject(self.brush_card);
+            let _ = DeleteObject(self.brush_composer);
             let _ = DeleteObject(self.brush_user_bubble);
             let _ = DeleteObject(self.brush_code);
             let _ = DeleteObject(self.brush_border);
@@ -219,25 +334,20 @@ pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// Crisp, background-free ASCII art banner for the initial Workspace dashboard.
-pub const WELCOME_ASCII_BANNER: &str = concat!(
-    "          .    *       .        *       .      *      .         *      .\n",
-    "     .       *    .        .       *       .      .      *         .      *\n",
-    "        .       `   *        .        `       *        .      `    .\n",
-    "   /\\   /\\  /\\   /\\  /\\ /\\  /\\   /\\  /\\   /\\  /\\ /\\  /\\   /\\\n",
-    "  /  \\_/  \\/  \\_/  \\/ // / /  \\_/  \\/  \\_/  \\/ // / /  \\_/  \\   ____  ___  ___  ____\n",
-    "  |  _   | |  _   | | / /  |  ____/ |  _   | | / /  |  _   |   / ___|/ _ \\|   \\| ___|\n",
-    "  | |_) /  | |_|  | |  /   | |____  | |_|  | |  /   | |_|  |  | |   | | | | |) | _|\n",
-    "  |  _ <   |  _   | |  \\   \\___   \\ |  _   | |  \\   |  _   |  | |___| |_| | |) | |__\n",
-    "  |_| \\_\\  |_| |__| |_\\_\\  /______/ |_| |__| |_\\_\\  |_| |__|   \\____|\\___/|___/|____|\n",
-    "  \\/   \\/  \\/   \\/  \\/ \\/  \\/   \\/  \\/   \\/  \\/ \\/  \\/   \\/     '--'  '--' '--' '--'\n",
-    "   \\   /    \\   /    \\ /    \\   /    \\   /    \\ /    \\   /       /|    ||   ||   |/\n",
-    "    `-'      `-'      '      `-'      `-'      '      `-'       `-'    `'   `'   '\n",
-    "          *      .        *       .       *      .        *      .        *\n",
-    "     .        *       .       .       *      .       *       .        .\n",
-    "        `   .      *      .       `   .      *      .       `   .\n",
-    "             Local-First AI Coding & Defensive Security Agent"
-);
+pub fn banner_target_rect(area: RECT, bmp_w: i32, bmp_h: i32) -> RECT {
+    let avail_w = (area.right - area.left - 32).max(160);
+    let scale = (avail_w as f32 / bmp_w as f32).min(1.0);
+    let draw_w = ((bmp_w as f32) * scale).round() as i32;
+    let draw_h = ((bmp_h as f32) * scale).round() as i32;
+    let x = area.left + ((area.right - area.left - draw_w) / 2);
+    let y = area.top;
+    RECT {
+        left: x,
+        top: y,
+        right: x + draw_w,
+        bottom: y + draw_h,
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -251,10 +361,9 @@ mod tests {
     }
 
     #[test]
-    fn test_welcome_ascii_banner_dimensions() {
-        let lines: Vec<&str> = WELCOME_ASCII_BANNER.lines().collect();
-        assert!((16..=24).contains(&lines.len()), "lines: {}", lines.len());
-        let max_w = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
-        assert!((78..=90).contains(&max_w), "max_w: {max_w}");
+    fn test_banner_png_decodes_to_premultiplied_dib() {
+        let bmp = BannerBitmap::load_default().expect("banner.png should decode");
+        assert_eq!(bmp.width, 440);
+        assert_eq!(bmp.height, 195);
     }
 }

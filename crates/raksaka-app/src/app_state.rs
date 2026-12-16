@@ -3,7 +3,8 @@ use std::path::PathBuf;
 
 use raksaka_core::events::{
     AgentLifecycleState, FormattedDelta, HardwareSnapshot, HealthAlertPayload, HealthLevel,
-    PaceMode, SkillAuditResult, StructuredLogEntry, TempSource, ToolApprovalCard,
+    PaceMode, SkillAuditResult, SkillRuntimeStatus, StructuredLogEntry, TempSource,
+    ToolApprovalCard,
 };
 use windows::Win32::Foundation::RECT;
 
@@ -33,6 +34,11 @@ pub enum BubbleBlock {
     Heading(String),
     Bullet(String),
     CodeBox { lang: String, raw_code: String },
+    ToolPill {
+        tool_name: String,
+        summary: String,
+        success: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -100,6 +106,14 @@ impl ChatBubble {
         }
     }
 
+    pub fn push_tool_activity(&mut self, tool_name: String, summary: String, success: bool) {
+        self.blocks.push(BubbleBlock::ToolPill {
+            tool_name,
+            summary,
+            success,
+        });
+    }
+
     fn push_formatted_block(&mut self, delta: FormattedDelta) {
         match delta {
             FormattedDelta::PlainText(s) => {
@@ -153,16 +167,11 @@ impl ChatBubble {
 }
 
 #[derive(Debug, Clone)]
-pub struct SkillUiEntry {
-    pub id: &'static str,
-    pub description: &'static str,
-    pub enabled: bool,
-    pub cli_available: bool,
-}
-
-#[derive(Debug, Clone)]
 pub enum HitAction {
     SelectTab(ActiveTab),
+    PickWorkspaceFolder,
+    CompleteOnboarding,
+    QuickPrompt(&'static str),
     ToggleThinkingGlobal,
     ToggleThinkingMessage(u64),
     TogglePaceMode,
@@ -189,11 +198,16 @@ pub struct HitTarget {
 pub struct AppState {
     pub active_tab: ActiveTab,
     pub session_id: String,
+    pub user_name: String,
     pub workspace_path: PathBuf,
+    pub base_model: String,
     pub model_name: String,
     pub model_vision_supported: bool,
+
+    pub onboarding_required: bool,
     pub needs_calibration: bool,
     pub calibration_status: Option<String>,
+    pub calibration_failed: bool,
 
     pub lifecycle: AgentLifecycleState,
     pub pace_mode: PaceMode,
@@ -205,14 +219,17 @@ pub struct AppState {
     pub pending_approval: Option<ToolApprovalCard>,
     pub pending_image: Option<PathBuf>,
     pub toast_message: Option<String>,
+    pub toast_level: String,
 
     pub hardware: HardwareSnapshot,
     pub telemetry_history: VecDeque<HardwareSnapshot>,
     pub health_alert: Option<HealthAlertPayload>,
     pub logs: VecDeque<StructuredLogEntry>,
-    pub skills: Vec<SkillUiEntry>,
+    pub skills: Vec<SkillRuntimeStatus>,
 
-    pub hit_targets: Vec<HitTarget>,
+    /// Layered hit targets: chat_hits (lower priority) vs chrome_hits (header/toolbar/composer).
+    pub chat_hit_targets: Vec<HitTarget>,
+    pub chrome_hit_targets: Vec<HitTarget>,
 }
 
 impl AppState {
@@ -233,35 +250,40 @@ impl AppState {
             ctx_limit: 8192,
         };
 
-        let bubbles = VecDeque::with_capacity(MAX_CHAT_BUBBLES);
-
         Self {
             active_tab: ActiveTab::Workspace,
             session_id: "default-session".to_string(),
+            user_name: "User".to_string(),
             workspace_path,
+            base_model: "huihui_ai/qwen3.5-abliterated:9b".to_string(),
             model_name: "raksaka-qwen3.5:9b".to_string(),
             model_vision_supported: true,
+
+            onboarding_required: false,
             needs_calibration: true,
             calibration_status: None,
+            calibration_failed: false,
 
             lifecycle: AgentLifecycleState::Idle,
             pace_mode: PaceMode::Fast,
             thinking_visible_global: false,
 
-            bubbles,
+            bubbles: VecDeque::with_capacity(MAX_CHAT_BUBBLES),
             next_bubble_id: 1,
             chat_scroll_offset: 0,
             pending_approval: None,
             pending_image: None,
             toast_message: None,
+            toast_level: "INFO".to_string(),
 
             hardware: initial_hw,
             telemetry_history: VecDeque::with_capacity(MAX_TELEMETRY_SAMPLES),
             health_alert: None,
             logs: VecDeque::with_capacity(MAX_LOG_ENTRIES),
-            skills: default_skills(),
+            skills: Vec::new(),
 
-            hit_targets: Vec::new(),
+            chat_hit_targets: Vec::new(),
+            chrome_hit_targets: Vec::new(),
         }
     }
 
@@ -323,20 +345,19 @@ impl AppState {
             _ => None,
         }
     }
-}
 
-fn default_skills() -> Vec<SkillUiEntry> {
-    vec![
-        SkillUiEntry { id: "web-client", description: "Tier-1 HTTP/xh & Tier-2 agent-browser", enabled: true, cli_available: true },
-        SkillUiEntry { id: "structural-code", description: "ast-grep (sg) & Tree-sitter AST", enabled: true, cli_available: true },
-        SkillUiEntry { id: "sec-audit", description: "Semgrep SAST & OWASP/CWE review", enabled: true, cli_available: true },
-        SkillUiEntry { id: "live-docs", description: "context7 (ctx7) live library docs", enabled: true, cli_available: true },
-        SkillUiEntry { id: "systematic-debug", description: "Root-cause debugging & Loop Breaker", enabled: true, cli_available: true },
-        SkillUiEntry { id: "spec-verify", description: "Micro-spec planning & build proof", enabled: true, cli_available: true },
-        SkillUiEntry { id: "visual-inspector", description: "Native Vision qwen3.5 analysis", enabled: true, cli_available: true },
-        SkillUiEntry { id: "local-data", description: "duckdb / sqlite3 read-only query", enabled: true, cli_available: true },
-        SkillUiEntry { id: "git-ops", description: "git / gh diff, commit & rollback", enabled: true, cli_available: true },
-    ]
+    pub fn hit_test(&self, x: i32, y: i32) -> Option<HitAction> {
+        let contains = |r: &RECT| x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+        // Chrome (header, toolbar, composer, onboarding, home banner) ALWAYS has higher priority
+        if let Some(t) = self.chrome_hit_targets.iter().rev().find(|t| contains(&t.rect)) {
+            return Some(t.action.clone());
+        }
+        self.chat_hit_targets
+            .iter()
+            .rev()
+            .find(|t| contains(&t.rect))
+            .map(|t| t.action.clone())
+    }
 }
 
 #[cfg(test)]
@@ -386,5 +407,19 @@ mod tests {
             b,
             BubbleBlock::PlainText(s) if s.contains("teks tebal") && !s.contains("**")
         )));
+    }
+
+    #[test]
+    fn test_chrome_hit_targets_win_over_chat_hit_targets() {
+        let mut state = AppState::new(PathBuf::from("."));
+        state.chat_hit_targets.push(HitTarget {
+            rect: RECT { left: 0, top: 0, right: 200, bottom: 100 },
+            action: HitAction::ToggleThinkingMessage(1),
+        });
+        state.chrome_hit_targets.push(HitTarget {
+            rect: RECT { left: 10, top: 10, right: 100, bottom: 40 },
+            action: HitAction::PauseBreak,
+        });
+        assert!(matches!(state.hit_test(50, 20), Some(HitAction::PauseBreak)));
     }
 }

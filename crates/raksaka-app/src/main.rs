@@ -9,6 +9,7 @@ mod theme;
 mod widgets;
 
 use std::cell::RefCell;
+use std::io::Write;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -20,11 +21,15 @@ use raksaka_core::events::{
 use raksaka_memory::MemoryStore;
 use tokio::sync::mpsc;
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
     EndPaint, FillRect, InvalidateRect, SelectObject, SetBkColor, SetTextColor, UpdateWindow,
-    HDC, PAINTSTRUCT, SRCCOPY,
+    HBITMAP, HDC, PAINTSTRUCT, SRCCOPY,
+};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
+    COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
@@ -32,24 +37,34 @@ use windows::Win32::System::DataExchange::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
-use windows::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_PATHMUSTEXIST, OPENFILENAMEW};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyState, VK_CONTROL, VK_RETURN, VK_SHIFT};
-use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
+use windows::Win32::UI::Controls::Dialogs::{
+    GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetFocus, GetKeyState, VK_CONTROL, VK_RETURN, VK_SHIFT,
+};
+use windows::Win32::UI::Shell::{
+    DragAcceptFiles, DragFinish, DragQueryFileW, FileOpenDialog, IFileOpenDialog,
+    FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, HDROP, SIGDN_FILESYSPATH,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     GetClientRect, GetMessageW, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW,
-    LoadCursorW, LoadIconW, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassExW,
-    SendMessageW, SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage,
-    CW_USEDEFAULT, ES_AUTOVSCROLL, ES_MULTILINE, GWLP_USERDATA, GWLP_WNDPROC, IDC_ARROW, MSG,
-    SW_SHOW, WM_APP, WM_CHAR, WM_CLOSE, WM_CREATE, WM_CTLCOLOREDIT, WM_DESTROY, WM_DROPFILES,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_PAINT, WM_SETFONT, WM_SIZE,
-    WNDCLASSEXW, WNDPROC, WS_BORDER, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE, WS_VSCROLL,
+    LoadCursorW, LoadIconW, MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage,
+    RegisterClassExW, SendMessageW, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
+    TranslateMessage, CW_USEDEFAULT, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, GWLP_USERDATA,
+    GWLP_WNDPROC, IDC_ARROW, MB_ICONERROR, MB_OK, MSG, SW_HIDE, SW_SHOW, WM_APP, WM_CHAR,
+    WM_CLOSE, WM_CREATE, WM_CTLCOLOREDIT, WM_DESTROY, WM_DROPFILES, WM_ERASEBKGND, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_PAINT, WM_SETFONT, WM_SIZE, WNDCLASSEXW, WNDPROC,
+    WS_BORDER, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE, WS_VSCROLL,
 };
 
 use app_state::{ActiveTab, AppState, ChatBubble, HitAction};
 use tabs::brain_tab::draw_brain_tab;
 use tabs::monitor_tab::draw_monitor_tab;
-use tabs::workspace_tab::{draw_workspace_tab, input_edit_rect};
+use tabs::workspace_tab::{
+    draw_workspace_tab, input_edit_rect, onboarding_name_edit_rect,
+};
 use theme::{colors, wide, ThemeResources};
 use widgets::status_strip::draw_header;
 
@@ -58,10 +73,68 @@ const CF_UNICODETEXT_ID: u32 = 13;
 const CF_DIB_ID: u32 = 8;
 const CF_HDROP_ID: u32 = 15;
 
+struct BackBuffer {
+    hdc: HDC,
+    hbmp: HBITMAP,
+    w: i32,
+    h: i32,
+}
+
+impl BackBuffer {
+    fn new() -> Self {
+        Self {
+            hdc: HDC::default(),
+            hbmp: HBITMAP::default(),
+            w: 0,
+            h: 0,
+        }
+    }
+
+    fn ensure(&mut self, screen_dc: HDC, w: i32, h: i32) -> HDC {
+        if self.w == w && self.h == h && !self.hdc.is_invalid() && !self.hbmp.is_invalid() {
+            return self.hdc;
+        }
+        self.destroy();
+        unsafe {
+            let mem_dc = CreateCompatibleDC(screen_dc);
+            let mem_bmp = CreateCompatibleBitmap(screen_dc, w, h);
+            SelectObject(mem_dc, mem_bmp);
+            self.hdc = mem_dc;
+            self.hbmp = mem_bmp;
+            self.w = w;
+            self.h = h;
+            mem_dc
+        }
+    }
+
+    fn destroy(&mut self) {
+        unsafe {
+            if !self.hbmp.is_invalid() {
+                let _ = DeleteObject(self.hbmp);
+                self.hbmp = HBITMAP::default();
+            }
+            if !self.hdc.is_invalid() {
+                let _ = DeleteDC(self.hdc);
+                self.hdc = HDC::default();
+            }
+            self.w = 0;
+            self.h = 0;
+        }
+    }
+}
+
+impl Drop for BackBuffer {
+    fn drop(&mut self) {
+        self.destroy();
+    }
+}
+
 struct WindowContext {
     state: AppState,
     theme: ThemeResources,
+    back_buffer: BackBuffer,
     edit_hwnd: HWND,
+    onboarding_edit_hwnd: HWND,
     orig_edit_proc: Option<unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT>,
     cmd_tx: mpsc::UnboundedSender<UiCommand>,
     event_rx: mpsc::UnboundedReceiver<EngineEvent>,
@@ -69,12 +142,41 @@ struct WindowContext {
 
 type SharedCtx = Rc<RefCell<WindowContext>>;
 
+fn install_crash_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let msg = format!("Raksaka Code panic: {info}");
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let dir = PathBuf::from(local).join("RaksakaCode");
+            let _ = std::fs::create_dir_all(&dir);
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("crash.log"))
+            {
+                let _ = writeln!(f, "{msg}");
+            }
+        }
+        let w_msg = wide(&msg);
+        let w_title = wide("Raksaka Code — Unexpected Error");
+        unsafe {
+            let _ = MessageBoxW(
+                None,
+                PCWSTR(w_msg.as_ptr()),
+                PCWSTR(w_title.as_ptr()),
+                MB_ICONERROR | MB_OK,
+            );
+        }
+    }));
+}
+
 fn main() {
-    // Mandatory explicit Tokio runtime (PRD Section 3.2):
-    // 2 worker threads with 1 MB stack to keep raksaka.exe <= 15 MB RAM.
+    install_crash_hook();
+
+    // 2 worker threads with 4 MB virtual stack (prevents STATUS_STACK_OVERFLOW on deep async trees
+    // while only committing stack pages actually touched).
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
-        .thread_stack_size(1024 * 1024)
+        .thread_stack_size(4 * 1024 * 1024)
         .enable_all()
         .build()
         .expect("Failed to build Tokio runtime");
@@ -86,7 +188,9 @@ fn main() {
     let ctx = Rc::new(RefCell::new(WindowContext {
         state: AppState::new(workspace),
         theme: ThemeResources::new(),
+        back_buffer: BackBuffer::new(),
         edit_hwnd: HWND::default(),
+        onboarding_edit_hwnd: HWND::default(),
         orig_edit_proc: None,
         cmd_tx,
         event_rx,
@@ -120,8 +224,8 @@ fn main() {
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            1160,
-            760,
+            1180,
+            780,
             None,
             None,
             hinstance,
@@ -133,7 +237,6 @@ fn main() {
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = UpdateWindow(hwnd);
 
-        // Spawn background engine bridge on the 2-thread Tokio runtime.
         let hwnd_raw = hwnd.0 as isize;
         runtime.spawn(async move {
             run_background_bridge(cmd_rx, event_tx, hwnd_raw).await;
@@ -145,7 +248,6 @@ fn main() {
             DispatchMessageW(&msg);
         }
 
-        // Balance Rc::into_raw stored in GWLP_USERDATA
         let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<WindowContext>;
         if !ptr.is_null() {
             drop(Rc::from_raw(ptr));
@@ -163,7 +265,12 @@ async fn run_background_bridge(
     let notify_ui = |tx: &mpsc::UnboundedSender<EngineEvent>, ev: EngineEvent| {
         let _ = tx.send(ev);
         unsafe {
-            let _ = PostMessageW(HWND(hwnd_raw as *mut _), WM_APP_ENGINE_EVENT, WPARAM(0), LPARAM(0));
+            let _ = PostMessageW(
+                HWND(hwnd_raw as *mut _),
+                WM_APP_ENGINE_EVENT,
+                WPARAM(0),
+                LPARAM(0),
+            );
         }
     };
 
@@ -209,7 +316,7 @@ async fn run_background_bridge(
             timestamp: "startup".to_string(),
             level: "INFO".to_string(),
             tag: "SYS".to_string(),
-            message: "Raksaka Win32 GUI, AgentEngine & 2-thread Tokio runtime siap.".to_string(),
+            message: "Raksaka Win32 GUI, AgentEngine & 2-thread Tokio (4MB stack) siap.".to_string(),
         }),
     );
 
@@ -277,9 +384,33 @@ unsafe extern "system" fn main_wnd_proc(
             )
             .unwrap_or_default();
 
+            let onboarding_edit = CreateWindowExW(
+                Default::default(),
+                w!("EDIT"),
+                w!(""),
+                WS_CHILD
+                    | WS_BORDER
+                    | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+                200,
+                300,
+                300,
+                28,
+                hwnd,
+                None,
+                hinstance,
+                None,
+            )
+            .unwrap_or_default();
+
             let mut ctx = ctx_rc.borrow_mut();
             SendMessageW(
                 edit,
+                WM_SETFONT,
+                WPARAM(ctx.theme.font_ui.0 as usize),
+                LPARAM(1),
+            );
+            SendMessageW(
+                onboarding_edit,
                 WM_SETFONT,
                 WPARAM(ctx.theme.font_ui.0 as usize),
                 LPARAM(1),
@@ -292,6 +423,7 @@ unsafe extern "system" fn main_wnd_proc(
             SetWindowLongPtrW(edit, GWLP_USERDATA, hwnd.0 as isize);
             ctx.orig_edit_proc = std::mem::transmute::<isize, WNDPROC>(orig);
             ctx.edit_hwnd = edit;
+            ctx.onboarding_edit_hwnd = onboarding_edit;
         }
         return LRESULT(0);
     }
@@ -302,29 +434,7 @@ unsafe extern "system" fn main_wnd_proc(
 
     match msg {
         WM_SIZE => {
-            let mut rect = RECT::default();
-            let _ = GetClientRect(hwnd, &mut rect);
-            let ctx = ctx_rc.borrow();
-            let show_edit = ctx.state.active_tab == ActiveTab::Workspace;
-            let _ = ShowWindow(
-                ctx.edit_hwnd,
-                if show_edit {
-                    SW_SHOW
-                } else {
-                    windows::Win32::UI::WindowsAndMessaging::SW_HIDE
-                },
-            );
-            if show_edit {
-                let er = input_edit_rect(rect.right, rect.bottom);
-                let _ = MoveWindow(
-                    ctx.edit_hwnd,
-                    er.left,
-                    er.top,
-                    (er.right - er.left).max(100),
-                    (er.bottom - er.top).max(40),
-                    true,
-                );
-            }
+            sync_child_controls(hwnd, &ctx_rc);
             let _ = InvalidateRect(hwnd, None, false);
             LRESULT(0)
         }
@@ -344,57 +454,47 @@ unsafe extern "system" fn main_wnd_proc(
             let w = rect.right.max(1);
             let h = rect.bottom.max(1);
 
-            let mem_dc = CreateCompatibleDC(hdc);
-            let mem_bmp = CreateCompatibleBitmap(hdc, w, h);
-            let old_bmp = SelectObject(mem_dc, mem_bmp);
-
             {
                 let mut ctx = ctx_rc.borrow_mut();
                 let WindowContext {
                     state,
                     theme,
+                    back_buffer,
                     ..
                 } = &mut *ctx;
 
+                let mem_dc = back_buffer.ensure(hdc, w, h);
                 let full_rect = RECT { left: 0, top: 0, right: w, bottom: h };
                 let _ = FillRect(mem_dc, &full_rect, theme.brush_bg);
-                state.hit_targets.clear();
 
-                let mut hits = Vec::new();
-                draw_header(mem_dc, w, state, theme, &mut hits);
+                state.chat_hit_targets.clear();
+                state.chrome_hit_targets.clear();
+
+                let mut chat_hits = Vec::new();
+                let mut chrome_hits = Vec::new();
+                draw_header(mem_dc, w, state, theme, &mut chrome_hits);
                 match state.active_tab {
-                    ActiveTab::Workspace => draw_workspace_tab(mem_dc, w, h, state, theme, &mut hits),
+                    ActiveTab::Workspace => {
+                        draw_workspace_tab(mem_dc, w, h, state, theme, &mut chat_hits, &mut chrome_hits)
+                    }
                     ActiveTab::Monitor => draw_monitor_tab(mem_dc, w, h, state, theme),
-                    ActiveTab::RulesSkills => draw_brain_tab(mem_dc, w, h, state, theme, &mut hits),
+                    ActiveTab::RulesSkills => {
+                        draw_brain_tab(mem_dc, w, h, state, theme, &mut chrome_hits)
+                    }
                 }
-                state.hit_targets = hits;
+                state.chat_hit_targets = chat_hits;
+                state.chrome_hit_targets = chrome_hits;
+
+                let _ = BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
             }
 
-            let _ = BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
-            SelectObject(mem_dc, old_bmp);
-            let _ = DeleteObject(mem_bmp);
-            let _ = DeleteDC(mem_dc);
             let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-            let pt = POINT { x, y };
-            let action = {
-                let ctx = ctx_rc.borrow();
-                ctx.state
-                    .hit_targets
-                    .iter()
-                    .rev()
-                    .find(|t| {
-                        pt.x >= t.rect.left
-                            && pt.x <= t.rect.right
-                            && pt.y >= t.rect.top
-                            && pt.y <= t.rect.bottom
-                    })
-                    .map(|t| t.action.clone())
-            };
+            let action = ctx_rc.borrow().state.hit_test(x, y);
             if let Some(act) = action {
                 handle_hit_action(hwnd, &ctx_rc, act);
             }
@@ -404,7 +504,10 @@ unsafe extern "system" fn main_wnd_proc(
             let delta = ((wparam.0 >> 16) as i16) as i32;
             {
                 let mut ctx = ctx_rc.borrow_mut();
-                if ctx.state.active_tab == ActiveTab::Workspace {
+                if ctx.state.active_tab == ActiveTab::Workspace
+                    && !ctx.state.onboarding_required
+                    && !ctx.state.bubbles.is_empty()
+                {
                     ctx.state.chat_scroll_offset =
                         (ctx.state.chat_scroll_offset - delta / 3).max(0);
                 }
@@ -424,6 +527,7 @@ unsafe extern "system" fn main_wnd_proc(
                     ctx.state.toast_message = None;
                 } else {
                     let mut ctx = ctx_rc.borrow_mut();
+                    ctx.state.toast_level = "WARN".to_string();
                     ctx.state.toast_message = Some(
                         "Format file tidak didukung untuk lampiran gambar (gunakan PNG/JPG/WEBP)."
                             .to_string(),
@@ -439,12 +543,14 @@ unsafe extern "system" fn main_wnd_proc(
             LRESULT(0)
         }
         WM_APP_ENGINE_EVENT => {
-            drain_engine_events(&ctx_rc);
+            let need_layout = drain_engine_events(&ctx_rc);
+            if need_layout {
+                sync_child_controls(hwnd, &ctx_rc);
+            }
             let _ = InvalidateRect(hwnd, None, false);
             LRESULT(0)
         }
         WM_CLOSE => {
-            // Clean shutdown hook (NFR-04): notify engine to checkpoint/cleanup before exit.
             {
                 let ctx = ctx_rc.borrow();
                 let _ = ctx.cmd_tx.send(UiCommand::PauseForBreak {
@@ -459,6 +565,46 @@ unsafe extern "system" fn main_wnd_proc(
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn sync_child_controls(hwnd: HWND, ctx_rc: &SharedCtx) {
+    unsafe {
+        let mut rect = RECT::default();
+        let _ = GetClientRect(hwnd, &mut rect);
+        let ctx = ctx_rc.borrow();
+        let is_ws = ctx.state.active_tab == ActiveTab::Workspace;
+        let show_onboard = is_ws && ctx.state.onboarding_required;
+        let show_composer = is_ws && !ctx.state.onboarding_required;
+
+        let _ = ShowWindow(ctx.edit_hwnd, if show_composer { SW_SHOW } else { SW_HIDE });
+        let _ = ShowWindow(
+            ctx.onboarding_edit_hwnd,
+            if show_onboard { SW_SHOW } else { SW_HIDE },
+        );
+
+        if show_composer {
+            let er = input_edit_rect(rect.right, rect.bottom);
+            let _ = MoveWindow(
+                ctx.edit_hwnd,
+                er.left,
+                er.top,
+                (er.right - er.left).max(100),
+                (er.bottom - er.top).max(32),
+                true,
+            );
+        }
+        if show_onboard {
+            let or = onboarding_name_edit_rect(rect.right, rect.bottom);
+            let _ = MoveWindow(
+                ctx.onboarding_edit_hwnd,
+                or.left,
+                or.top,
+                (or.right - or.left).max(120),
+                (or.bottom - or.top).max(26),
+                true,
+            );
+        }
     }
 }
 
@@ -528,11 +674,10 @@ fn handle_global_shortcut(hwnd: HWND, ctx_rc: &SharedCtx, vk: u32) {
         return;
     }
     match vk {
-        0x50 => handle_hit_action(hwnd, ctx_rc, HitAction::PauseBreak), // Ctrl+P
-        0x52 => handle_hit_action(hwnd, ctx_rc, HitAction::Resume),     // Ctrl+R
-        0x54 => handle_hit_action(hwnd, ctx_rc, HitAction::ToggleThinkingGlobal), // Ctrl+T
+        0x50 => handle_hit_action(hwnd, ctx_rc, HitAction::PauseBreak),
+        0x52 => handle_hit_action(hwnd, ctx_rc, HitAction::Resume),
+        0x54 => handle_hit_action(hwnd, ctx_rc, HitAction::ToggleThinkingGlobal),
         0x5A => {
-            // Ctrl+Z when focus is not inside EDIT control -> Undo Last Turn
             let focus = unsafe { GetFocus() };
             let edit = ctx_rc.borrow().edit_hwnd;
             if focus != edit {
@@ -549,34 +694,60 @@ fn handle_global_shortcut(hwnd: HWND, ctx_rc: &SharedCtx, vk: u32) {
 fn handle_hit_action(hwnd: HWND, ctx_rc: &SharedCtx, action: HitAction) {
     match action {
         HitAction::SelectTab(tab) => {
-            {
+            ctx_rc.borrow_mut().state.active_tab = tab;
+            sync_child_controls(hwnd, ctx_rc);
+            unsafe {
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+        }
+        HitAction::PickWorkspaceFolder => {
+            if let Some(folder) = pick_workspace_folder(hwnd) {
                 let mut ctx = ctx_rc.borrow_mut();
-                ctx.state.active_tab = tab;
-                let show = tab == ActiveTab::Workspace;
+                ctx.state.workspace_path = folder.clone();
+                if !ctx.state.onboarding_required {
+                    let _ = ctx.cmd_tx.send(UiCommand::SwitchWorkspace(folder));
+                }
                 unsafe {
-                    let _ = ShowWindow(
-                        ctx.edit_hwnd,
-                        if show {
-                            SW_SHOW
-                        } else {
-                            windows::Win32::UI::WindowsAndMessaging::SW_HIDE
-                        },
-                    );
+                    let _ = InvalidateRect(hwnd, None, false);
                 }
             }
+        }
+        HitAction::CompleteOnboarding => {
+            {
+                let mut ctx = ctx_rc.borrow_mut();
+                let raw_name = read_edit_text(ctx.onboarding_edit_hwnd);
+                let user_name = if raw_name.trim().is_empty() {
+                    "User".to_string()
+                } else {
+                    raw_name.trim().to_string()
+                };
+                ctx.state.user_name = user_name.clone();
+                ctx.state.onboarding_required = false;
+                let ws = ctx.state.workspace_path.clone();
+                let _ = ctx.cmd_tx.send(UiCommand::CompleteOnboarding {
+                    user_name,
+                    workspace_path: ws,
+                });
+            }
+            sync_child_controls(hwnd, ctx_rc);
             unsafe {
-                let mut r = RECT::default();
-                let _ = GetClientRect(hwnd, &mut r);
-                let er = input_edit_rect(r.right, r.bottom);
-                let edit = ctx_rc.borrow().edit_hwnd;
-                let _ = MoveWindow(
-                    edit,
-                    er.left,
-                    er.top,
-                    (er.right - er.left).max(100),
-                    (er.bottom - er.top).max(40),
-                    true,
-                );
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+        }
+        HitAction::QuickPrompt(prompt) => {
+            let (session_id, cmd_tx) = {
+                let mut ctx = ctx_rc.borrow_mut();
+                let id = ctx.state.next_bubble_id;
+                ctx.state.next_bubble_id += 1;
+                ctx.state.push_bubble(ChatBubble::new_user(id, prompt.to_string(), None));
+                (ctx.state.session_id.clone(), ctx.cmd_tx.clone())
+            };
+            let _ = cmd_tx.send(UiCommand::SendPrompt {
+                session_id,
+                text: prompt.to_string(),
+                image_path: None,
+            });
+            unsafe {
                 let _ = InvalidateRect(hwnd, None, false);
             }
         }
@@ -631,10 +802,15 @@ fn handle_hit_action(hwnd: HWND, ctx_rc: &SharedCtx, action: HitAction) {
             });
         }
         HitAction::RunCalibration => {
-            let ctx = ctx_rc.borrow();
-            let _ = ctx.cmd_tx.send(UiCommand::RunOneClickCalibration {
-                base_model: "huihui_ai/qwen3.5-abliterated:9b".to_string(),
-            });
+            let mut ctx = ctx_rc.borrow_mut();
+            ctx.state.calibration_failed = false;
+            ctx.state.calibration_status =
+                Some("Memulai kalibrasi 1-klik ke Ollama...".to_string());
+            let base = ctx.state.base_model.clone();
+            let _ = ctx.cmd_tx.send(UiCommand::RunOneClickCalibration { base_model: base });
+            unsafe {
+                let _ = InvalidateRect(hwnd, None, false);
+            }
         }
         HitAction::ImportImage => {
             if let Some(path) = open_image_dialog(hwnd) {
@@ -663,11 +839,7 @@ fn handle_hit_action(hwnd: HWND, ctx_rc: &SharedCtx, action: HitAction) {
                 clear_edit_text(ctx.edit_hwnd);
                 let id = ctx.state.next_bubble_id;
                 ctx.state.next_bubble_id += 1;
-                ctx.state.push_bubble(ChatBubble::new_user(
-                    id,
-                    text.clone(),
-                    img.clone(),
-                ));
+                ctx.state.push_bubble(ChatBubble::new_user(id, text.clone(), img.clone()));
                 (text, img, ctx.state.session_id.clone(), ctx.cmd_tx.clone())
             };
             let _ = cmd_tx.send(UiCommand::SendPrompt {
@@ -681,9 +853,12 @@ fn handle_hit_action(hwnd: HWND, ctx_rc: &SharedCtx, action: HitAction) {
         }
         HitAction::CopyCode { bubble_id, block_idx } => {
             let mut ctx = ctx_rc.borrow_mut();
-            if let Some(code) = ctx.state.find_code_block(bubble_id, block_idx).map(str::to_string) {
+            if let Some(code) = ctx.state.find_code_block(bubble_id, block_idx).map(str::to_string)
+            {
                 copy_text_to_clipboard(hwnd, &code);
-                ctx.state.toast_message = Some("Kode disalin ke Clipboard (indentasi 100% utuh).".to_string());
+                ctx.state.toast_level = "INFO".to_string();
+                ctx.state.toast_message =
+                    Some("Kode disalin ke Clipboard (indentasi 100% utuh).".to_string());
                 unsafe {
                     let _ = InvalidateRect(hwnd, None, false);
                 }
@@ -712,17 +887,16 @@ fn handle_hit_action(hwnd: HWND, ctx_rc: &SharedCtx, action: HitAction) {
             }
         }
         HitAction::ReprobeSkills => {
-            let mut ctx = ctx_rc.borrow_mut();
-            ctx.state.toast_message = Some("Pengecekan ulang CLI skill selesai.".to_string());
-            unsafe {
-                let _ = InvalidateRect(hwnd, None, false);
-            }
+            let ctx = ctx_rc.borrow();
+            let _ = ctx.cmd_tx.send(UiCommand::ReprobeSkills);
         }
     }
 }
 
-fn drain_engine_events(ctx_rc: &SharedCtx) {
+fn drain_engine_events(ctx_rc: &SharedCtx) -> bool {
     let mut ctx = ctx_rc.borrow_mut();
+    let mut need_layout = false;
+
     while let Ok(ev) = ctx.event_rx.try_recv() {
         match ev {
             EngineEvent::LifecycleChanged(lc) => {
@@ -737,12 +911,19 @@ fn drain_engine_events(ctx_rc: &SharedCtx) {
                 ctx.state.push_hardware(snap);
             }
             EngineEvent::HealthAlert(alert) => {
+                ctx.state.toast_level = "WARN".to_string();
                 ctx.state.toast_message = Some(format!("{}: {}", alert.title, alert.message));
                 ctx.state.health_alert = Some(alert);
             }
-            EngineEvent::ThinkingDelta { elapsed_ms, token_count, delta } => {
+            EngineEvent::ThinkingDelta {
+                elapsed_ms,
+                token_count,
+                delta,
+            } => {
                 let bubble = ctx.state.ensure_active_assistant_bubble();
-                bubble.think.feed_thinking(&delta, Some(elapsed_ms), Some(token_count));
+                bubble
+                    .think
+                    .feed_thinking(&delta, Some(elapsed_ms), Some(token_count));
             }
             EngineEvent::FormattedStreamDelta(delta) => {
                 let bubble = ctx.state.ensure_active_assistant_bubble();
@@ -756,26 +937,83 @@ fn drain_engine_events(ctx_rc: &SharedCtx) {
             EngineEvent::ToolApprovalRequested(card) => {
                 ctx.state.pending_approval = Some(card);
             }
-            EngineEvent::VisionRejected { model, filename, reason } => {
+            EngineEvent::VisionRejected {
+                model,
+                filename,
+                reason,
+            } => {
                 let msg = format!(
                     "[WARN][VISION] Model '{model}' tidak mendukung gambar '{filename}': {reason}"
                 );
+                ctx.state.toast_level = "WARN".to_string();
                 ctx.state.toast_message = Some(msg.clone());
                 let id = ctx.state.next_bubble_id;
                 ctx.state.next_bubble_id += 1;
                 ctx.state.push_bubble(ChatBubble::new_notice(id, msg));
             }
-            EngineEvent::CalibrationProgress { message, done, .. } => {
-                ctx.state.calibration_status = Some(message);
+            EngineEvent::CalibrationProgress {
+                message,
+                done,
+                success,
+                ..
+            } => {
+                ctx.state.calibration_status = Some(message.clone());
                 if done {
-                    ctx.state.needs_calibration = false;
+                    if success {
+                        ctx.state.needs_calibration = false;
+                        ctx.state.calibration_failed = false;
+                        ctx.state.toast_level = "INFO".to_string();
+                        ctx.state.toast_message = Some(message);
+                    } else {
+                        ctx.state.needs_calibration = true;
+                        ctx.state.calibration_failed = true;
+                        ctx.state.toast_level = "ERROR".to_string();
+                        ctx.state.toast_message = Some(message);
+                    }
                 }
             }
             EngineEvent::LogAppended(entry) => {
                 ctx.state.push_log(entry);
             }
+            EngineEvent::OnboardingRequired { default_workspace } => {
+                ctx.state.onboarding_required = true;
+                ctx.state.workspace_path = default_workspace;
+                need_layout = true;
+            }
+            EngineEvent::ProfileLoaded {
+                user_name,
+                workspace_path,
+                base_model,
+                calibrated_model,
+                needs_calibration,
+            } => {
+                ctx.state.user_name = user_name;
+                ctx.state.workspace_path = workspace_path;
+                ctx.state.base_model = base_model;
+                ctx.state.model_name = calibrated_model;
+                ctx.state.needs_calibration = needs_calibration;
+                ctx.state.onboarding_required = false;
+                need_layout = true;
+            }
+            EngineEvent::SkillStatusesUpdated(list) => {
+                ctx.state.skills = list;
+            }
+            EngineEvent::ToastNotice { level, message } => {
+                ctx.state.toast_level = level;
+                ctx.state.toast_message = Some(message);
+            }
+            EngineEvent::ToolActivity {
+                tool_name,
+                summary,
+                success,
+            } => {
+                let bubble = ctx.state.ensure_active_assistant_bubble();
+                bubble.push_tool_activity(tool_name, summary, success);
+            }
         }
     }
+
+    need_layout
 }
 
 fn read_edit_text(edit: HWND) -> String {
@@ -809,7 +1047,10 @@ fn copy_text_to_clipboard(hwnd: HWND, text: &str) {
             if !ptr.is_null() {
                 std::ptr::copy_nonoverlapping(utf16.as_ptr(), ptr, utf16.len());
                 let _ = GlobalUnlock(hmem);
-                let _ = SetClipboardData(CF_UNICODETEXT_ID, windows::Win32::Foundation::HANDLE(hmem.0));
+                let _ = SetClipboardData(
+                    CF_UNICODETEXT_ID,
+                    windows::Win32::Foundation::HANDLE(hmem.0),
+                );
             }
         }
         let _ = CloseClipboard();
@@ -836,7 +1077,9 @@ fn try_paste_clipboard_image(hwnd: HWND, ctx_rc: &SharedCtx) -> bool {
             let _ = CloseClipboard();
         }
         if IsClipboardFormatAvailable(CF_DIB_ID).is_ok() {
-            ctx_rc.borrow_mut().state.toast_message = Some(
+            let mut ctx = ctx_rc.borrow_mut();
+            ctx.state.toast_level = "WARN".to_string();
+            ctx.state.toast_message = Some(
                 "Screenshot clipboard terdeteksi (simpan sebagai PNG atau drag-drop untuk mengirim)."
                     .to_string(),
             );
@@ -847,9 +1090,36 @@ fn try_paste_clipboard_image(hwnd: HWND, ctx_rc: &SharedCtx) -> bool {
     false
 }
 
+fn pick_workspace_folder(hwnd: HWND) -> Option<PathBuf> {
+    unsafe {
+        let com_hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let need_uninit = com_hr.is_ok();
+        let res = (|| -> Option<PathBuf> {
+            let dialog: IFileOpenDialog =
+                CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok()?;
+            let opts = dialog.GetOptions().ok()?;
+            dialog
+                .SetOptions(opts | FOS_PICKFOLDERS | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM)
+                .ok()?;
+            dialog.Show(hwnd).ok()?;
+            let item = dialog.GetResult().ok()?;
+            let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+            let path_str = pwstr.to_string().ok();
+            CoTaskMemFree(Some(pwstr.0 as *const _));
+            path_str.map(PathBuf::from)
+        })();
+        if need_uninit {
+            CoUninitialize();
+        }
+        res
+    }
+}
+
 fn open_image_dialog(hwnd: HWND) -> Option<PathBuf> {
     let mut file_buf = [0u16; 520];
-    let filter = wide("Image Files (*.png;*.jpg;*.jpeg;*.webp)\0*.png;*.jpg;*.jpeg;*.webp\0All Files (*.*)\0*.*\0");
+    let filter = wide(
+        "Image Files (*.png;*.jpg;*.jpeg;*.webp)\0*.png;*.jpg;*.jpeg;*.webp\0All Files (*.*)\0*.*\0",
+    );
     let mut ofn = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: hwnd,
@@ -861,7 +1131,10 @@ fn open_image_dialog(hwnd: HWND) -> Option<PathBuf> {
     };
     unsafe {
         if GetOpenFileNameW(&mut ofn).as_bool() {
-            let end = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+            let end = file_buf
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(file_buf.len());
             return Some(PathBuf::from(String::from_utf16_lossy(&file_buf[..end])));
         }
     }
@@ -870,7 +1143,10 @@ fn open_image_dialog(hwnd: HWND) -> Option<PathBuf> {
 
 fn is_supported_image(path: &std::path::Path) -> bool {
     matches!(
-        path.extension().and_then(|e| e.to_str()).map(|s| s.to_ascii_lowercase()).as_deref(),
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref(),
         Some("png" | "jpg" | "jpeg" | "webp")
     )
 }

@@ -3,9 +3,10 @@ use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Gdi::{IntersectClipRect, RestoreDC, SaveDC, HDC};
 
 use crate::app_state::{AppState, BubbleBlock, BubbleRole, ChatBubble, HitAction, HitTarget};
-use crate::theme::{colors, ThemeResources, WELCOME_ASCII_BANNER};
+use crate::theme::{banner_target_rect, colors, ThemeResources};
 use crate::widgets::{
-    draw_button, draw_card, draw_text_line, draw_text_wrapped, measure_text_wrapped,
+    draw_button, draw_card, draw_text_centered, draw_text_line, draw_text_wrapped,
+    measure_button_width, measure_text_wrapped,
 };
 
 pub fn draw_chat_viewport(
@@ -13,7 +14,8 @@ pub fn draw_chat_viewport(
     viewport: RECT,
     state: &AppState,
     theme: &ThemeResources,
-    hits: &mut Vec<HitTarget>,
+    chat_hits: &mut Vec<HitTarget>,
+    chrome_hits: &mut Vec<HitTarget>,
 ) {
     let saved = unsafe { SaveDC(hdc) };
     unsafe {
@@ -26,17 +28,17 @@ pub fn draw_chat_viewport(
         );
     }
 
-    let pad_x = 14;
-    let content_w = (viewport.right - viewport.left - pad_x * 2).max(200);
-    let mut y = viewport.top + 10 - state.chat_scroll_offset;
-
     if state.bubbles.is_empty() && state.pending_approval.is_none() {
-        draw_welcome_banner(hdc, viewport, theme);
+        draw_empty_home_state(hdc, viewport, state, theme, chrome_hits);
         unsafe {
             let _ = RestoreDC(hdc, saved);
         }
         return;
     }
+
+    let pad_x = 18;
+    let content_w = (viewport.right - viewport.left - pad_x * 2).max(200);
+    let mut y = viewport.top + 12 - state.chat_scroll_offset;
 
     for bubble in &state.bubbles {
         let h = draw_bubble(
@@ -44,30 +46,201 @@ pub fn draw_chat_viewport(
             viewport.left + pad_x,
             y,
             content_w,
-            viewport.top,
-            viewport.bottom,
+            viewport,
+            &state.user_name,
             bubble,
             theme,
-            hits,
+            chat_hits,
         );
-        y += h + 10;
+        y += h + 12;
     }
 
     if let Some(card) = &state.pending_approval {
-        let h = draw_approval_card(
+        draw_approval_card(
             hdc,
             viewport.left + pad_x,
             y,
             content_w,
+            viewport,
             card,
             theme,
-            hits,
+            chat_hits,
         );
-        let _ = h;
     }
 
     unsafe {
         let _ = RestoreDC(hdc, saved);
+    }
+}
+
+fn push_clipped_hit(viewport: RECT, rect: RECT, action: HitAction, hits: &mut Vec<HitTarget>) {
+    if rect.bottom <= viewport.top || rect.top >= viewport.bottom {
+        return;
+    }
+    let clipped = RECT {
+        left: rect.left.max(viewport.left),
+        top: rect.top.max(viewport.top),
+        right: rect.right.min(viewport.right),
+        bottom: rect.bottom.min(viewport.bottom),
+    };
+    if clipped.right > clipped.left && clipped.bottom > clipped.top {
+        hits.push(HitTarget {
+            rect: clipped,
+            action,
+        });
+    }
+}
+
+fn draw_empty_home_state(
+    hdc: HDC,
+    viewport: RECT,
+    state: &AppState,
+    theme: &ThemeResources,
+    chrome_hits: &mut Vec<HitTarget>,
+) {
+    let vp_w = (viewport.right - viewport.left).max(240);
+    let mut y = viewport.top + 18;
+
+    // 1. Centered transparent RAKSAKA CODE banner image
+    if let Some(banner) = &theme.banner {
+        let target = banner_target_rect(
+            RECT {
+                left: viewport.left,
+                top: y,
+                right: viewport.right,
+                bottom: viewport.bottom,
+            },
+            banner.width,
+            banner.height,
+        );
+        banner.draw_at(
+            hdc,
+            target.left,
+            target.top,
+            target.right - target.left,
+            target.bottom - target.top,
+        );
+        y = target.bottom + 10;
+    }
+
+    // 2. Personalized greeting
+    let greeting = format!(
+        "Halo, {}! Workspace aktif: {}",
+        state.user_name,
+        state.workspace_path.display()
+    );
+    draw_text_centered(
+        hdc,
+        &RECT {
+            left: viewport.left + 20,
+            top: y,
+            right: viewport.right - 20,
+            bottom: y + 24,
+        },
+        &greeting,
+        theme.font_ui_bold,
+        colors::TEXT_PRIMARY,
+    );
+    y += 30;
+
+    // 3. Calibration Banner (stays visible if needs_calibration or calibration_failed)
+    if state.needs_calibration || state.calibration_failed {
+        let card_w = (vp_w - 64).clamp(320, 720);
+        let card_x = viewport.left + (vp_w - card_w) / 2;
+        let msg = state.calibration_status.as_deref().unwrap_or(
+            "Model 'raksaka-qwen3.5:9b' belum dikalibrasi. Klik tombol di kanan untuk bake 1-klik (0 MB duplikasi):",
+        );
+        let btn_lbl = "⚡ 1-Click Calibrate & Bake";
+        let btn_w = measure_button_width(hdc, theme.font_ui_small, btn_lbl, 12);
+        let text_w = (card_w - btn_w - 36).max(140);
+        let msg_h = measure_text_wrapped(hdc, text_w, msg, theme.font_ui_small);
+        let card_h = (msg_h + 20).max(46);
+
+        let card_rect = RECT {
+            left: card_x,
+            top: y,
+            right: card_x + card_w,
+            bottom: y + card_h,
+        };
+        let border = if state.calibration_failed {
+            theme.brush_red
+        } else {
+            theme.brush_blue
+        };
+        let msg_color = if state.calibration_failed {
+            colors::ACCENT_RED
+        } else {
+            colors::TEXT_PRIMARY
+        };
+        draw_card(hdc, &card_rect, theme.brush_card, border);
+        draw_text_wrapped(
+            hdc,
+            &RECT {
+                left: card_rect.left + 12,
+                top: card_rect.top + 10,
+                right: card_rect.right - btn_w - 22,
+                bottom: card_rect.bottom - 8,
+            },
+            msg,
+            theme.font_ui_small,
+            msg_color,
+        );
+        let btn_rect = RECT {
+            left: card_rect.right - btn_w - 10,
+            top: card_rect.top + (card_h - 28) / 2,
+            right: card_rect.right - 10,
+            bottom: card_rect.top + (card_h - 28) / 2 + 28,
+        };
+        draw_button(
+            hdc,
+            btn_rect,
+            btn_lbl,
+            theme.brush_bg,
+            theme.brush_green,
+            colors::ACCENT_GREEN,
+            theme,
+            HitAction::RunCalibration,
+            chrome_hits,
+        );
+        y += card_h + 14;
+    }
+
+    // 4. 3 Clickable Quick-Start Prompt Chips
+    let chips: [(&str, &str); 3] = [
+        ("🔍 Cek struktur workspace ini", "Tolong cek struktur file dan kondisi project di workspace ini."),
+        ("🛡 Audit keamanan kode (SAST)", "Lakukan audit keamanan defensif pada kode utama di workspace ini."),
+        ("🧪 Jalankan test & cek error", "Cek apakah ada warning atau error build/test di workspace ini."),
+    ];
+
+    let widths: Vec<i32> = chips
+        .iter()
+        .map(|(lbl, _)| measure_button_width(hdc, theme.font_ui_small, lbl, 12))
+        .collect();
+    let total_w: i32 = widths.iter().sum::<i32>() + 16;
+    let mut cx = viewport.left + ((vp_w - total_w) / 2).max(16);
+
+    for ((lbl, prompt), w) in chips.iter().zip(widths.iter()) {
+        if cx + *w > viewport.right - 12 {
+            break;
+        }
+        let chip_rect = RECT {
+            left: cx,
+            top: y,
+            right: cx + *w,
+            bottom: y + 28,
+        };
+        draw_button(
+            hdc,
+            chip_rect,
+            lbl,
+            theme.brush_card,
+            theme.brush_border,
+            colors::INLINE_CODE,
+            theme,
+            HitAction::QuickPrompt(prompt),
+            chrome_hits,
+        );
+        cx += *w + 8;
     }
 }
 
@@ -77,21 +250,25 @@ fn draw_bubble(
     x: i32,
     y: i32,
     w: i32,
-    clip_top: i32,
-    clip_bottom: i32,
+    viewport: RECT,
+    user_name: &str,
     bubble: &ChatBubble,
     theme: &ThemeResources,
     hits: &mut Vec<HitTarget>,
 ) -> i32 {
-    let inner_pad = 12;
+    let inner_pad = 14;
     let text_w = (w - inner_pad * 2).max(120);
 
-    // Measure height first
-    let mut total_h = 26; // header row
+    let mut total_h = 28;
     if bubble.think.has_thinking() {
-        total_h += 26;
+        total_h += 28;
         if bubble.think_vis.is_visible() {
-            total_h += measure_text_wrapped(hdc, text_w, bubble.think.thinking_text(), theme.font_ui_small) + 10;
+            total_h += measure_text_wrapped(
+                hdc,
+                text_w,
+                bubble.think.thinking_text(),
+                theme.font_ui_small,
+            ) + 10;
         }
     }
     if bubble.image_attachment.is_some() {
@@ -108,13 +285,14 @@ fn draw_bubble(
             BubbleBlock::Bullet(b) => measure_text_wrapped(hdc, text_w, b, theme.font_ui) + 4,
             BubbleBlock::CodeBox { raw_code, .. } => {
                 let code_h = measure_text_wrapped(hdc, text_w - 16, raw_code, theme.font_code);
-                28 + code_h + 14
+                30 + code_h + 14
             }
+            BubbleBlock::ToolPill { .. } => 26,
         };
     }
     total_h += 10;
 
-    if y + total_h < clip_top || y > clip_bottom {
+    if y + total_h < viewport.top || y > viewport.bottom {
         return total_h;
     }
 
@@ -132,50 +310,59 @@ fn draw_bubble(
 
     let mut cy = y + 8;
     let (role_label, role_color) = match bubble.role {
-        BubbleRole::User => ("Tuan Damar", colors::ACCENT_BLUE),
+        BubbleRole::User => (user_name, colors::ACCENT_BLUE),
         BubbleRole::Assistant => ("Raksaka", colors::ACCENT_GREEN),
-        BubbleRole::SystemNotice => ("Sistem", colors::TEXT_SECONDARY),
+        BubbleRole::SystemNotice => ("Sistem", colors::ACCENT_YELLOW),
     };
-    let role_rect = RECT {
-        left: x + inner_pad,
-        top: cy,
-        right: x + 160,
-        bottom: cy + 18,
-    };
-    draw_text_line(hdc, &role_rect, role_label, theme.font_ui_bold, role_color, false);
+    let role_w = measure_button_width(hdc, theme.font_ui_bold, role_label, 4);
+    draw_text_line(
+        hdc,
+        &RECT {
+            left: x + inner_pad,
+            top: cy,
+            right: x + inner_pad + role_w,
+            bottom: cy + 18,
+        },
+        role_label,
+        theme.font_ui_bold,
+        role_color,
+        false,
+    );
 
     if let Some(audit) = &bubble.audit_result {
         let (badge, badge_color) = match audit.status {
-            AuditStatus::Verified => (
-                "[✓ Terverifikasi Engine]".to_string(),
-                colors::ACCENT_GREEN,
-            ),
+            AuditStatus::Verified => ("[✓ Terverifikasi Engine]".to_string(), colors::ACCENT_GREEN),
             AuditStatus::Mismatch | AuditStatus::MissingHeader => (
                 format!("[⚠ Aktual Engine: {}]", audit.actual_by_engine.join(", ")),
                 colors::ACCENT_YELLOW,
             ),
         };
-        let badge_rect = RECT {
-            left: x + 165,
-            top: cy,
-            right: x + w - inner_pad,
-            bottom: cy + 18,
-        };
-        draw_text_line(hdc, &badge_rect, &badge, theme.font_ui_small, badge_color, false);
+        draw_text_line(
+            hdc,
+            &RECT {
+                left: x + inner_pad + role_w + 10,
+                top: cy,
+                right: x + w - inner_pad,
+                bottom: cy + 18,
+            },
+            &badge,
+            theme.font_ui_small,
+            badge_color,
+            false,
+        );
     }
     cy += 22;
 
     if let Some(img) = &bubble.image_attachment {
-        let img_rect = RECT {
-            left: x + inner_pad,
-            top: cy,
-            right: x + w - inner_pad,
-            bottom: cy + 18,
-        };
         let name = img.file_name().and_then(|n| n.to_str()).unwrap_or("gambar");
         draw_text_line(
             hdc,
-            &img_rect,
+            &RECT {
+                left: x + inner_pad,
+                top: cy,
+                right: x + w - inner_pad,
+                bottom: cy + 18,
+            },
             &format!("🖼 Lampiran: {name}"),
             theme.font_ui_small,
             colors::INLINE_CODE,
@@ -190,21 +377,30 @@ fn draw_bubble(
             left: x + inner_pad,
             top: cy,
             right: x + w - inner_pad,
-            bottom: cy + 22,
+            bottom: cy + 24,
         };
         let pill_text = bubble.think.pill_label(visible);
-        draw_button(
+        draw_card(hdc, &pill_rect, theme.brush_bg, theme.brush_border);
+        draw_text_line(
             hdc,
-            pill_rect,
+            &RECT {
+                left: pill_rect.left + 8,
+                top: pill_rect.top,
+                right: pill_rect.right - 8,
+                bottom: pill_rect.bottom,
+            },
             &pill_text,
-            theme.brush_bg,
-            theme.brush_border,
+            theme.font_ui_small,
             colors::TEXT_SECONDARY,
-            theme,
+            true,
+        );
+        push_clipped_hit(
+            viewport,
+            pill_rect,
             HitAction::ToggleThinkingMessage(bubble.id),
             hits,
         );
-        cy += 26;
+        cy += 28;
 
         if visible {
             let think_h = measure_text_wrapped(
@@ -213,15 +409,14 @@ fn draw_bubble(
                 bubble.think.thinking_text(),
                 theme.font_ui_small,
             );
-            let think_rect = RECT {
-                left: x + inner_pad + 6,
-                top: cy,
-                right: x + w - inner_pad,
-                bottom: cy + think_h,
-            };
             draw_text_wrapped(
                 hdc,
-                &think_rect,
+                &RECT {
+                    left: x + inner_pad + 6,
+                    top: cy,
+                    right: x + w - inner_pad,
+                    bottom: cy + think_h,
+                },
                 bubble.think.thinking_text(),
                 theme.font_ui_small,
                 colors::TEXT_SECONDARY,
@@ -238,40 +433,87 @@ fn draw_bubble(
                     continue;
                 }
                 let bh = measure_text_wrapped(hdc, text_w, txt, theme.font_ui);
-                let r = RECT {
-                    left: x + inner_pad,
-                    top: cy,
-                    right: x + w - inner_pad,
-                    bottom: cy + bh,
-                };
-                draw_text_wrapped(hdc, &r, txt, theme.font_ui, colors::TEXT_PRIMARY);
+                draw_text_wrapped(
+                    hdc,
+                    &RECT {
+                        left: x + inner_pad,
+                        top: cy,
+                        right: x + w - inner_pad,
+                        bottom: cy + bh,
+                    },
+                    txt,
+                    theme.font_ui,
+                    colors::TEXT_PRIMARY,
+                );
                 cy += bh + 6;
             }
             BubbleBlock::Heading(h) => {
                 let bh = measure_text_wrapped(hdc, text_w, h, theme.font_ui_bold);
-                let r = RECT {
-                    left: x + inner_pad,
-                    top: cy,
-                    right: x + w - inner_pad,
-                    bottom: cy + bh,
-                };
-                draw_text_wrapped(hdc, &r, h, theme.font_ui_bold, colors::TEXT_PRIMARY);
+                draw_text_wrapped(
+                    hdc,
+                    &RECT {
+                        left: x + inner_pad,
+                        top: cy,
+                        right: x + w - inner_pad,
+                        bottom: cy + bh,
+                    },
+                    h,
+                    theme.font_ui_bold,
+                    colors::TEXT_PRIMARY,
+                );
                 cy += bh + 8;
             }
             BubbleBlock::Bullet(b) => {
                 let bh = measure_text_wrapped(hdc, text_w, b, theme.font_ui);
-                let r = RECT {
+                draw_text_wrapped(
+                    hdc,
+                    &RECT {
+                        left: x + inner_pad,
+                        top: cy,
+                        right: x + w - inner_pad,
+                        bottom: cy + bh,
+                    },
+                    b,
+                    theme.font_ui,
+                    colors::TEXT_PRIMARY,
+                );
+                cy += bh + 4;
+            }
+            BubbleBlock::ToolPill {
+                tool_name,
+                summary,
+                success,
+            } => {
+                let pill_rect = RECT {
                     left: x + inner_pad,
                     top: cy,
                     right: x + w - inner_pad,
-                    bottom: cy + bh,
+                    bottom: cy + 22,
                 };
-                draw_text_wrapped(hdc, &r, b, theme.font_ui, colors::TEXT_PRIMARY);
-                cy += bh + 4;
+                let (border, fg, icon) = if *success {
+                    (theme.brush_green, colors::ACCENT_GREEN, "✓")
+                } else {
+                    (theme.brush_red, colors::ACCENT_RED, "✗")
+                };
+                draw_card(hdc, &pill_rect, theme.brush_code, border);
+                draw_text_line(
+                    hdc,
+                    &RECT {
+                        left: pill_rect.left + 8,
+                        top: pill_rect.top,
+                        right: pill_rect.right - 8,
+                        bottom: pill_rect.bottom,
+                    },
+                    &format!("[Tool {icon}] {tool_name}: {summary}"),
+                    theme.font_ui_small,
+                    fg,
+                    true,
+                );
+                cy += 26;
             }
             BubbleBlock::CodeBox { lang, raw_code } => {
                 let code_h = measure_text_wrapped(hdc, text_w - 16, raw_code, theme.font_code);
-                let box_h = 28 + code_h + 10;
+                let box_h = 30 + code_h + 10;
                 let box_rect = RECT {
                     left: x + inner_pad,
                     top: cy,
@@ -280,16 +522,17 @@ fn draw_bubble(
                 };
                 draw_card(hdc, &box_rect, theme.brush_code, theme.brush_border);
 
-                let lang_rect = RECT {
-                    left: box_rect.left + 8,
-                    top: box_rect.top + 4,
-                    right: box_rect.right - 110,
-                    bottom: box_rect.top + 22,
-                };
+                let copy_lbl = "[Salin Kode]";
+                let copy_w = measure_button_width(hdc, theme.font_ui_small, copy_lbl, 8);
                 let lang_label = if lang.is_empty() { "code" } else { lang.as_str() };
                 draw_text_line(
                     hdc,
-                    &lang_rect,
+                    &RECT {
+                        left: box_rect.left + 8,
+                        top: box_rect.top + 4,
+                        right: box_rect.right - copy_w - 14,
+                        bottom: box_rect.top + 24,
+                    },
                     lang_label,
                     theme.font_ui_small,
                     colors::TEXT_SECONDARY,
@@ -297,19 +540,16 @@ fn draw_bubble(
                 );
 
                 let copy_rect = RECT {
-                    left: box_rect.right - 98,
+                    left: box_rect.right - copy_w - 6,
                     top: box_rect.top + 3,
                     right: box_rect.right - 6,
-                    bottom: box_rect.top + 23,
+                    bottom: box_rect.top + 25,
                 };
-                draw_button(
-                    hdc,
+                draw_card(hdc, &copy_rect, theme.brush_card, theme.brush_border);
+                draw_text_centered(hdc, &copy_rect, copy_lbl, theme.font_ui_small, colors::INLINE_CODE);
+                push_clipped_hit(
+                    viewport,
                     copy_rect,
-                    "[Salin Kode]",
-                    theme.brush_card,
-                    theme.brush_border,
-                    colors::INLINE_CODE,
-                    theme,
                     HitAction::CopyCode {
                         bubble_id: bubble.id,
                         block_idx: idx,
@@ -317,15 +557,14 @@ fn draw_bubble(
                     hits,
                 );
 
-                let code_rect = RECT {
-                    left: box_rect.left + 8,
-                    top: box_rect.top + 28,
-                    right: box_rect.right - 8,
-                    bottom: box_rect.bottom - 6,
-                };
                 draw_text_wrapped(
                     hdc,
-                    &code_rect,
+                    &RECT {
+                        left: box_rect.left + 8,
+                        top: box_rect.top + 30,
+                        right: box_rect.right - 8,
+                        bottom: box_rect.bottom - 6,
+                    },
                     raw_code,
                     theme.font_code,
                     colors::INLINE_CODE,
@@ -338,17 +577,23 @@ fn draw_bubble(
     total_h
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_approval_card(
     hdc: HDC,
     x: i32,
     y: i32,
     w: i32,
+    viewport: RECT,
     card: &ToolApprovalCard,
     theme: &ThemeResources,
     hits: &mut Vec<HitTarget>,
 ) -> i32 {
     let diff_h = measure_text_wrapped(hdc, w - 24, &card.command_or_diff, theme.font_code);
-    let total_h = 88 + diff_h;
+    let total_h = 90 + diff_h;
+    if y + total_h < viewport.top || y > viewport.bottom {
+        return total_h;
+    }
+
     let rect = RECT {
         left: x,
         top: y,
@@ -357,50 +602,47 @@ fn draw_approval_card(
     };
     draw_card(hdc, &rect, theme.brush_card, theme.brush_yellow);
 
-    let title_rect = RECT {
-        left: x + 12,
-        top: y + 8,
-        right: x + w - 12,
-        bottom: y + 28,
-    };
     draw_text_line(
         hdc,
-        &title_rect,
+        &RECT {
+            left: x + 12,
+            top: y + 8,
+            right: x + w - 12,
+            bottom: y + 28,
+        },
         &format!("⚠ Persetujuan Diperlukan: {} — {}", card.tool_name, card.summary),
         theme.font_ui_bold,
         colors::ACCENT_YELLOW,
         false,
     );
 
-    let diff_rect = RECT {
-        left: x + 12,
-        top: y + 32,
-        right: x + w - 12,
-        bottom: y + 32 + diff_h,
-    };
     draw_text_wrapped(
         hdc,
-        &diff_rect,
+        &RECT {
+            left: x + 12,
+            top: y + 32,
+            right: x + w - 12,
+            bottom: y + 32 + diff_h,
+        },
         &card.command_or_diff,
         theme.font_code,
         colors::TEXT_PRIMARY,
     );
 
     let btn_y = y + total_h - 36;
+    let app_lbl = "[✓ Setujui Sekali]";
+    let app_w = measure_button_width(hdc, theme.font_ui_small, app_lbl, 10);
     let approve_rect = RECT {
         left: x + 12,
         top: btn_y,
-        right: x + 150,
+        right: x + 12 + app_w,
         bottom: btn_y + 26,
     };
-    draw_button(
-        hdc,
+    draw_card(hdc, &approve_rect, theme.brush_bg, theme.brush_green);
+    draw_text_centered(hdc, &approve_rect, app_lbl, theme.font_ui_small, colors::ACCENT_GREEN);
+    push_clipped_hit(
+        viewport,
         approve_rect,
-        "[✓ Setujui Sekali]",
-        theme.brush_bg,
-        theme.brush_green,
-        colors::ACCENT_GREEN,
-        theme,
         HitAction::ApproveTool {
             call_id: card.call_id.clone(),
             approved: true,
@@ -408,20 +650,19 @@ fn draw_approval_card(
         hits,
     );
 
+    let rej_lbl = "[✗ Tolak]";
+    let rej_w = measure_button_width(hdc, theme.font_ui_small, rej_lbl, 10);
     let reject_rect = RECT {
-        left: x + 162,
+        left: approve_rect.right + 10,
         top: btn_y,
-        right: x + 250,
+        right: approve_rect.right + 10 + rej_w,
         bottom: btn_y + 26,
     };
-    draw_button(
-        hdc,
+    draw_card(hdc, &reject_rect, theme.brush_bg, theme.brush_red);
+    draw_text_centered(hdc, &reject_rect, rej_lbl, theme.font_ui_small, colors::ACCENT_RED);
+    push_clipped_hit(
+        viewport,
         reject_rect,
-        "[✗ Tolak]",
-        theme.brush_bg,
-        theme.brush_red,
-        colors::ACCENT_RED,
-        theme,
         HitAction::ApproveTool {
             call_id: card.call_id.clone(),
             approved: false,
@@ -430,41 +671,4 @@ fn draw_approval_card(
     );
 
     total_h
-}
-
-fn draw_welcome_banner(hdc: HDC, viewport: RECT, theme: &ThemeResources) {
-    let pad_x = 24;
-    let text_w = (viewport.right - viewport.left - pad_x * 2).max(200);
-    let banner_h = measure_text_wrapped(hdc, text_w, WELCOME_ASCII_BANNER, theme.font_code);
-    let avail_h = (viewport.bottom - viewport.top).max(100);
-    let top_y = viewport.top + ((avail_h - banner_h - 44).max(16) / 2);
-
-    let banner_rect = RECT {
-        left: viewport.left + pad_x,
-        top: top_y,
-        right: viewport.right - pad_x,
-        bottom: top_y + banner_h + 4,
-    };
-    draw_text_wrapped(
-        hdc,
-        &banner_rect,
-        WELCOME_ASCII_BANNER,
-        theme.font_code,
-        colors::ACCENT_RED,
-    );
-
-    let quick_start = "Siap membantu Tuan Damar — tulis perintah di bawah (Enter kirim · Shift+Enter baris baru · Ctrl+V / Drag & Drop gambar · Ctrl+P Pause).";
-    let qs_rect = RECT {
-        left: viewport.left + pad_x,
-        top: banner_rect.bottom + 10,
-        right: viewport.right - pad_x,
-        bottom: banner_rect.bottom + 36,
-    };
-    draw_text_wrapped(
-        hdc,
-        &qs_rect,
-        quick_start,
-        theme.font_ui_small,
-        colors::TEXT_SECONDARY,
-    );
 }

@@ -2,11 +2,11 @@ pub mod charts;
 pub mod chat_view;
 pub mod status_strip;
 
-use windows::Win32::Foundation::{COLORREF, RECT};
+use windows::Win32::Foundation::{COLORREF, RECT, SIZE};
 use windows::Win32::Graphics::Gdi::{
-    DrawTextW, FillRect, FrameRect, SelectObject, SetBkMode, SetTextColor, DT_CALCRECT,
-    DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, HBRUSH, HDC, HFONT,
-    TRANSPARENT,
+    DrawTextW, FillRect, FrameRect, GetTextExtentPoint32W, SelectObject, SetBkMode, SetTextColor,
+    DT_CALCRECT, DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK,
+    HBRUSH, HDC, HFONT, TRANSPARENT,
 };
 
 use crate::app_state::{HitAction, HitTarget};
@@ -22,6 +22,22 @@ pub fn draw_card(hdc: HDC, rect: &RECT, fill: HBRUSH, border: HBRUSH) {
     unsafe {
         let _ = FillRect(hdc, rect, fill);
         let _ = FrameRect(hdc, rect, border);
+    }
+}
+
+/// Measure exact pixel width of a button label using `GetTextExtentPoint32W` + horizontal padding.
+pub fn measure_button_width(hdc: HDC, font: HFONT, label: &str, min_pad: i32) -> i32 {
+    unsafe {
+        let old_font = SelectObject(hdc, font);
+        let w = wide(label);
+        let mut sz = SIZE::default();
+        let ok = GetTextExtentPoint32W(hdc, &w[..w.len() - 1], &mut sz).as_bool();
+        SelectObject(hdc, old_font);
+        if ok {
+            sz.cx + min_pad * 2
+        } else {
+            (label.chars().count() as i32 * 8) + min_pad * 2
+        }
     }
 }
 
@@ -45,6 +61,24 @@ pub fn draw_text_line(
             flags |= DT_VCENTER;
         }
         let _ = DrawTextW(hdc, &mut w[..len], &mut r, flags);
+        SelectObject(hdc, old_font);
+    }
+}
+
+pub fn draw_text_centered(hdc: HDC, rect: &RECT, text: &str, font: HFONT, color: COLORREF) {
+    unsafe {
+        let old_font = SelectObject(hdc, font);
+        let _ = SetBkMode(hdc, TRANSPARENT);
+        let _ = SetTextColor(hdc, color);
+        let mut r = *rect;
+        let mut w = wide(text);
+        let len = w.len() - 1;
+        let _ = DrawTextW(
+            hdc,
+            &mut w[..len],
+            &mut r,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
         SelectObject(hdc, old_font);
     }
 }
@@ -112,13 +146,7 @@ pub fn draw_button(
     hits: &mut Vec<HitTarget>,
 ) {
     draw_card(hdc, &rect, bg_brush, border_brush);
-    let inner = RECT {
-        left: rect.left + 8,
-        top: rect.top,
-        right: rect.right - 6,
-        bottom: rect.bottom,
-    };
-    draw_text_line(hdc, &inner, label, theme.font_ui_small, text_color, true);
+    draw_text_centered(hdc, &rect, label, theme.font_ui_small, text_color);
     hits.push(HitTarget { rect, action });
 }
 
