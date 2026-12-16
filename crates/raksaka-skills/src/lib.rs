@@ -1,0 +1,23 @@
+//! Brain baker, Micro-SKILL.md parser, hybrid deterministic + BM25 router, and CLI probe.
+
+pub mod baker;
+pub mod cli_probe;
+pub mod manifest;
+pub mod router;
+
+pub use baker::{
+    calibrate_brain, load_builtin_core_prompt, verify_smoke_response, verify_tool_json_response,
+    BakerError, CalibrationConfig, CalibrationReport, SmokeCheckResult, DEFAULT_BAKED_MODEL,
+    DEFAULT_BASE_MODEL,
+};
+pub use cli_probe::{
+    probe_all_clis, probe_skills_availability, CliProbeReport, CliToolStatus, SkillAvailabilityInfo,
+};
+pub use manifest::{
+    estimate_tokens, load_skills_from_dir, parse_skill_md, ManifestError, SkillManifest,
+    SkillTriggers, MAX_SKILL_TOKENS,
+};
+pub use router::{
+    RouteDecision, RouterError, SkillMatchScore, SkillRouter, CORE_TOOLS, MAX_ACTIVE_SKILLS,
+    MAX_TOOLS_PER_TURN, ROUTE_SCORE_THRESHOLD,
+};

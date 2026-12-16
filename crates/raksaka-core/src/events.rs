@@ -1,0 +1,161 @@
+// crates/raksaka-core/src/events.rs
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaceMode {
+    Fast,
+    Deep,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuditStatus {
+    Verified,
+    Mismatch,
+    MissingHeader,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TempSource {
+    WmiAcpi,
+    LibreHardwareMonitor,
+    LoadClockProxy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HealthLevel {
+    Normal,
+    Advisory,
+    BreakRecommended,
+}
+
+#[derive(Debug, Clone)]
+pub struct HealthAlertPayload {
+    pub level: HealthLevel,
+    pub title: String,
+    pub message: String,
+    pub recommend_pause: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ToolApprovalCard {
+    pub call_id: String,
+    pub tool_name: String,
+    pub summary: String,
+    pub command_or_diff: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct StructuredLogEntry {
+    pub timestamp: String,
+    pub level: String,
+    pub tag: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone)]
+pub enum UiCommand {
+    SendPrompt {
+        session_id: String,
+        text: String,
+        image_path: Option<std::path::PathBuf>,
+    },
+    PauseForBreak {
+        unload_model_immediately: bool,
+    },
+    ResumeFromCheckpoint {
+        session_id: String,
+        force_ignore_thermal_warning: bool,
+    },
+    UnloadModelNow, // keep_alive = 0 + agent-browser close
+    UndoLastTurn {
+        session_id: String,
+    },
+    ApproveTool {
+        call_id: String,
+        approved: bool,
+    },
+    RunOneClickCalibration {
+        base_model: String,
+    },
+    SetThinkingVisible(bool),
+    SetPaceMode(PaceMode), // Fast | Deep
+    ToggleSkill {
+        skill_id: String,
+        enabled: bool,
+    },
+    SwitchWorkspace(std::path::PathBuf),
+}
+
+#[derive(Debug, Clone)]
+pub enum EngineEvent {
+    LifecycleChanged(AgentLifecycleState),
+    HardwareTick(HardwareSnapshot),
+    HealthAlert(HealthAlertPayload),
+    ThinkingDelta {
+        elapsed_ms: u64,
+        token_count: u32,
+        delta: String,
+    },
+    FormattedStreamDelta(FormattedDelta), // Sudah dikonversi bersih dari Markdown ke Plaintext!
+    SkillAuditVerified(SkillAuditResult),
+    ToolApprovalRequested(ToolApprovalCard),
+    VisionRejected {
+        model: String,
+        filename: String,
+        reason: String,
+    },
+    CalibrationProgress {
+        step: u8,
+        total: u8,
+        message: String,
+        done: bool,
+    },
+    LogAppended(StructuredLogEntry),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentLifecycleState {
+    Idle,
+    RoutingSkills,
+    StreamingThinking,
+    StreamingAnswer,
+    ExecutingTool,
+    AwaitingApproval,
+    PausePending, // Menunggu atomic disk write (5-20ms) selesai sebelum PAUSED!
+    PausedForBreak,
+    Resuming,
+}
+
+#[derive(Debug, Clone)]
+pub enum FormattedDelta {
+    PlainText(String),
+    Heading(String),
+    BulletItem(String),
+    CodeBlockStart { lang: String },
+    CodeBlockLine(String),
+    CodeBlockEnd { full_raw_code: String },
+}
+
+#[derive(Debug, Clone)]
+pub struct SkillAuditResult {
+    pub reported_by_llm: Vec<String>,
+    pub actual_by_engine: Vec<String>,
+    pub status: AuditStatus, // Verified | Mismatch | MissingHeader
+}
+
+#[derive(Debug, Clone)]
+pub struct HardwareSnapshot {
+    pub ram_used_mb: u64,
+    pub ram_usable_mb: u64, // ~14028 MB (13.7 GB) pada Advan Workplus
+    pub ram_avail_mb: u64,
+    pub pagefile_delta_mb: i64,
+    pub raksaka_rss_kb: u64, // Self-audit target <= 15360 KB (15 MB)
+    pub ollama_rss_mb: u64,
+    pub cpu_percent: f32,
+    pub temp_celsius: Option<f32>,
+    pub temp_source: TempSource, // WmiAcpi | LibreHardwareMonitor | LoadClockProxy
+    pub health_level: HealthLevel, // Normal | Advisory | BreakRecommended
+    pub tokens_per_sec: f32,
+    pub ctx_used: u32,
+    pub ctx_limit: u32,
+}

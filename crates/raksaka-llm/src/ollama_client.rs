@@ -1,0 +1,734 @@
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use std::time::Duration;
+use thiserror::Error;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+pub const DEFAULT_OLLAMA_BASE_URL: &str = "http://localhost:11434";
+
+#[derive(Debug, Error)]
+pub enum LlmError {
+    #[error("HTTP transport error: {0}")]
+    Http(#[from] reqwest::Error),
+
+    #[error("Ollama API returned status {status}: {body}")]
+    ApiStatus { status: u16, body: String },
+
+    #[error("JSON parse error: {0}")]
+    Json(#[from] serde_json::Error),
+
+    #[error("Stream cancelled")]
+    Cancelled,
+
+    #[error("Invalid base URL: {0}")]
+    InvalidUrl(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct OllamaToolFunction {
+    pub name: String,
+    pub arguments: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct OllamaToolCall {
+    pub function: OllamaToolFunction,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ChatMessage {
+    pub role: String,
+    pub content: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub images: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<Vec<OllamaToolCall>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
+}
+
+impl ChatMessage {
+    pub fn user(content: impl Into<String>) -> Self {
+        Self {
+            role: "user".to_string(),
+            content: content.into(),
+            ..Default::default()
+        }
+    }
+
+    pub fn system(content: impl Into<String>) -> Self {
+        Self {
+            role: "system".to_string(),
+            content: content.into(),
+            ..Default::default()
+        }
+    }
+
+    pub fn assistant(content: impl Into<String>) -> Self {
+        Self {
+            role: "assistant".to_string(),
+            content: content.into(),
+            ..Default::default()
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ChatOptions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub num_ctx: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub top_p: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repeat_penalty: Option<f32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatRequest {
+    pub model: String,
+    pub messages: Vec<ChatMessage>,
+    pub stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub think: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Vec<serde_json::Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub options: Option<ChatOptions>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_alive: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ChatResponse {
+    pub model: Option<String>,
+    pub message: Option<ChatMessage>,
+    #[serde(default)]
+    pub done: bool,
+    pub eval_count: Option<u64>,
+    pub eval_duration: Option<u64>,
+    pub prompt_eval_count: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ChatStreamChunk {
+    pub thinking_delta: Option<String>,
+    pub content_delta: Option<String>,
+    pub tool_calls: Vec<OllamaToolCall>,
+    pub done: bool,
+    pub eval_count: Option<u64>,
+    pub eval_duration: Option<u64>,
+}
+
+impl ChatStreamChunk {
+    pub fn tokens_per_sec(&self) -> Option<f32> {
+        match (self.eval_count, self.eval_duration) {
+            (Some(count), Some(ns)) if ns > 0 => {
+                Some((count as f64 / (ns as f64 / 1_000_000_000.0)) as f32)
+            }
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CreateModelRequest {
+    pub model: String,
+    pub from: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parameters: Option<serde_json::Value>,
+    pub stream: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreateModelResponse {
+    pub status: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct ShowModelResponse {
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    pub projector_info: Option<serde_json::Value>,
+    pub model_info: Option<serde_json::Value>,
+    pub details: Option<serde_json::Value>,
+    pub template: Option<String>,
+    pub system: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ModelTag {
+    pub name: String,
+    pub size: Option<u64>,
+    pub digest: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct TagsEnvelope {
+    #[serde(default)]
+    models: Vec<ModelTag>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RunningModel {
+    pub name: String,
+    pub model: Option<String>,
+    pub size: Option<u64>,
+    pub size_vram: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct PsEnvelope {
+    #[serde(default)]
+    models: Vec<RunningModel>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct GenerateUnloadRequest<'a> {
+    model: &'a str,
+    prompt: &'a str,
+    keep_alive: u8,
+    stream: bool,
+}
+
+/// Stateful splitter for inline `<think>...</think>` tags across streamed chunks.
+#[derive(Debug, Default)]
+pub struct ThinkTagSplitter {
+    in_think: bool,
+    pending: String,
+}
+
+impl ThinkTagSplitter {
+    const OPEN_TAG: &'static str = "<think>";
+    const CLOSE_TAG: &'static str = "</think>";
+
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Push a raw content delta and return `(thinking_delta, visible_content_delta)`.
+    pub fn push(&mut self, input: &str) -> (String, String) {
+        self.pending.push_str(input);
+        let mut thinking = String::new();
+        let mut visible = String::new();
+
+        loop {
+            if self.in_think {
+                if let Some(idx) = self.pending.find(Self::CLOSE_TAG) {
+                    thinking.push_str(&self.pending[..idx]);
+                    self.pending.drain(..idx + Self::CLOSE_TAG.len());
+                    self.in_think = false;
+                } else {
+                    let keep = trailing_partial_prefix(&self.pending, Self::CLOSE_TAG);
+                    let emit_len = self.pending.len() - keep;
+                    if emit_len > 0 {
+                        thinking.push_str(&self.pending[..emit_len]);
+                        self.pending.drain(..emit_len);
+                    }
+                    break;
+                }
+            } else if let Some(idx) = self.pending.find(Self::OPEN_TAG) {
+                visible.push_str(&self.pending[..idx]);
+                self.pending.drain(..idx + Self::OPEN_TAG.len());
+                self.in_think = true;
+            } else {
+                let keep = trailing_partial_prefix(&self.pending, Self::OPEN_TAG);
+                let emit_len = self.pending.len() - keep;
+                if emit_len > 0 {
+                    visible.push_str(&self.pending[..emit_len]);
+                    self.pending.drain(..emit_len);
+                }
+                break;
+            }
+        }
+
+        (thinking, visible)
+    }
+
+    /// Flush any remaining buffered text when stream ends.
+    pub fn finish(&mut self) -> (String, String) {
+        let rest = std::mem::take(&mut self.pending);
+        if self.in_think {
+            (rest, String::new())
+        } else {
+            (String::new(), rest)
+        }
+    }
+}
+
+fn trailing_partial_prefix(haystack: &str, tag: &str) -> usize {
+    let max_len = haystack.len().min(tag.len().saturating_sub(1));
+    for len in (1..=max_len).rev() {
+        if haystack.is_char_boundary(haystack.len() - len)
+            && haystack.ends_with(&tag[..len])
+        {
+            return len;
+        }
+    }
+    0
+}
+
+#[derive(Debug, Clone)]
+pub struct OllamaClient {
+    http: reqwest::Client,
+    base_url: String,
+}
+
+impl OllamaClient {
+    pub fn new(base_url: impl Into<String>) -> Result<Self, LlmError> {
+        let raw = base_url.into();
+        let trimmed = raw.trim().trim_end_matches('/').to_string();
+        if trimmed.is_empty() || (!trimmed.starts_with("http://") && !trimmed.starts_with("https://")) {
+            return Err(LlmError::InvalidUrl(raw));
+        }
+        let http = reqwest::Client::builder()
+            .use_rustls_tls()
+            .connect_timeout(Duration::from_secs(5))
+            .build()?;
+        Ok(Self {
+            http,
+            base_url: trimmed,
+        })
+    }
+
+    pub fn default_local() -> Result<Self, LlmError> {
+        Self::new(DEFAULT_OLLAMA_BASE_URL)
+    }
+
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    fn endpoint(&self, path: &str) -> String {
+        format!("{}{}", self.base_url, path)
+    }
+
+    /// Stream `/api/chat` (supports NDJSON and SSE `data:` lines), cancellable via `CancellationToken`.
+    pub async fn chat_stream(
+        &self,
+        mut req: ChatRequest,
+        cancel: CancellationToken,
+    ) -> Result<mpsc::Receiver<Result<ChatStreamChunk, LlmError>>, LlmError> {
+        req.stream = true;
+        let resp = tokio::select! {
+            _ = cancel.cancelled() => return Err(LlmError::Cancelled),
+            res = self.http.post(self.endpoint("/api/chat")).json(&req).send() => res?,
+        };
+
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(LlmError::ApiStatus {
+                status: status.as_u16(),
+                body,
+            });
+        }
+
+        let (tx, rx) = mpsc::channel(64);
+        let mut byte_stream = resp.bytes_stream();
+
+        tokio::spawn(async move {
+            let mut line_buf = String::new();
+            let mut splitter = ThinkTagSplitter::new();
+
+            loop {
+                let next_item = tokio::select! {
+                    _ = cancel.cancelled() => {
+                        let _ = tx.send(Err(LlmError::Cancelled)).await;
+                        return;
+                    }
+                    item = byte_stream.next() => item,
+                };
+
+                match next_item {
+                    Some(Ok(bytes)) => {
+                        let chunk_str = String::from_utf8_lossy(&bytes);
+                        line_buf.push_str(&chunk_str);
+
+                        while let Some(nl_pos) = line_buf.find('\n') {
+                            let raw_line = line_buf[..nl_pos].trim().to_string();
+                            line_buf.drain(..=nl_pos);
+
+                            if let Some(parsed) = parse_stream_line(&raw_line, &mut splitter) {
+                                let is_done = parsed.as_ref().map(|c| c.done).unwrap_or(false);
+                                if tx.send(parsed).await.is_err() {
+                                    return;
+                                }
+                                if is_done {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                    Some(Err(err)) => {
+                        let _ = tx.send(Err(LlmError::Http(err))).await;
+                        return;
+                    }
+                    None => {
+                        let tail = line_buf.trim().to_string();
+                        if !tail.is_empty() {
+                            if let Some(parsed) = parse_stream_line(&tail, &mut splitter) {
+                                let _ = tx.send(parsed).await;
+                            }
+                        }
+                        let (rem_think, rem_vis) = splitter.finish();
+                        if !rem_think.is_empty() || !rem_vis.is_empty() {
+                            let _ = tx
+                                .send(Ok(ChatStreamChunk {
+                                    thinking_delta: (!rem_think.is_empty()).then_some(rem_think),
+                                    content_delta: (!rem_vis.is_empty()).then_some(rem_vis),
+                                    done: false,
+                                    ..Default::default()
+                                }))
+                                .await;
+                        }
+                        return;
+                    }
+                }
+            }
+        });
+
+        Ok(rx)
+    }
+
+    /// Non-streaming `/api/chat` call with cancellation support.
+    pub async fn chat_once(
+        &self,
+        mut req: ChatRequest,
+        cancel: CancellationToken,
+    ) -> Result<ChatResponse, LlmError> {
+        req.stream = false;
+        let resp = tokio::select! {
+            _ = cancel.cancelled() => return Err(LlmError::Cancelled),
+            res = self.http.post(self.endpoint("/api/chat")).json(&req).send() => res?,
+        };
+
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(LlmError::ApiStatus {
+                status: status.as_u16(),
+                body,
+            });
+        }
+        Ok(resp.json::<ChatResponse>().await?)
+    }
+
+    /// `POST /api/show` to inspect model capabilities, `projector_info`, and metadata.
+    pub async fn show_model(&self, model: &str) -> Result<ShowModelResponse, LlmError> {
+        let resp = self
+            .http
+            .post(self.endpoint("/api/show"))
+            .json(&serde_json::json!({ "model": model }))
+            .send()
+            .await?;
+
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(LlmError::ApiStatus {
+                status: status.as_u16(),
+                body,
+            });
+        }
+        Ok(resp.json::<ShowModelResponse>().await?)
+    }
+
+    /// `POST /api/create` for 1-Click Brain Calibration (zero disk weight duplication).
+    pub async fn create_model(
+        &self,
+        mut req: CreateModelRequest,
+    ) -> Result<CreateModelResponse, LlmError> {
+        req.stream = false;
+        let resp = self
+            .http
+            .post(self.endpoint("/api/create"))
+            .json(&req)
+            .send()
+            .await?;
+
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(LlmError::ApiStatus {
+                status: status.as_u16(),
+                body,
+            });
+        }
+        Ok(resp.json::<CreateModelResponse>().await?)
+    }
+
+    /// `POST /api/generate` with `keep_alive: 0` to immediately unload model from RAM/VRAM.
+    pub async fn unload_model(&self, model: &str) -> Result<(), LlmError> {
+        let payload = GenerateUnloadRequest {
+            model,
+            prompt: "",
+            keep_alive: 0,
+            stream: false,
+        };
+        let resp = self
+            .http
+            .post(self.endpoint("/api/generate"))
+            .json(&payload)
+            .send()
+            .await?;
+
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(LlmError::ApiStatus {
+                status: status.as_u16(),
+                body,
+            });
+        }
+        Ok(())
+    }
+
+    /// `GET /api/tags` to list locally available models.
+    pub async fn list_tags(&self) -> Result<Vec<ModelTag>, LlmError> {
+        let resp = self.http.get(self.endpoint("/api/tags")).send().await?;
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(LlmError::ApiStatus {
+                status: status.as_u16(),
+                body,
+            });
+        }
+        Ok(resp.json::<TagsEnvelope>().await?.models)
+    }
+
+    /// `GET /api/ps` to list currently loaded models in memory.
+    pub async fn list_ps(&self) -> Result<Vec<RunningModel>, LlmError> {
+        let resp = self.http.get(self.endpoint("/api/ps")).send().await?;
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(LlmError::ApiStatus {
+                status: status.as_u16(),
+                body,
+            });
+        }
+        Ok(resp.json::<PsEnvelope>().await?.models)
+    }
+}
+
+fn parse_stream_line(
+    raw_line: &str,
+    splitter: &mut ThinkTagSplitter,
+) -> Option<Result<ChatStreamChunk, LlmError>> {
+    if raw_line.is_empty() || raw_line.starts_with(':') {
+        return None;
+    }
+    let json_str = raw_line
+        .strip_prefix("data:")
+        .map(str::trim)
+        .unwrap_or(raw_line);
+    if json_str.is_empty() || json_str == "[DONE]" {
+        return None;
+    }
+
+    match serde_json::from_str::<ChatResponse>(json_str) {
+        Ok(resp) => {
+            let mut combined_think = String::new();
+            let mut visible_content = String::new();
+            let mut tool_calls = Vec::new();
+
+            if let Some(msg) = resp.message {
+                if let Some(t) = msg.thinking {
+                    combined_think.push_str(&t);
+                }
+                if !msg.content.is_empty() {
+                    let (tag_think, vis) = splitter.push(&msg.content);
+                    combined_think.push_str(&tag_think);
+                    visible_content.push_str(&vis);
+                }
+                if let Some(calls) = msg.tool_calls {
+                    tool_calls = calls;
+                }
+            }
+
+            if resp.done {
+                let (rem_think, rem_vis) = splitter.finish();
+                combined_think.push_str(&rem_think);
+                visible_content.push_str(&rem_vis);
+            }
+
+            Some(Ok(ChatStreamChunk {
+                thinking_delta: (!combined_think.is_empty()).then_some(combined_think),
+                content_delta: (!visible_content.is_empty()).then_some(visible_content),
+                tool_calls,
+                done: resp.done,
+                eval_count: resp.eval_count,
+                eval_duration: resp.eval_duration,
+            }))
+        }
+        Err(err) => Some(Err(LlmError::Json(err))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[test]
+    fn think_tag_splitter_handles_split_chunks() {
+        let mut s = ThinkTagSplitter::new();
+        let (t1, v1) = s.push("Halo <thi");
+        assert_eq!(t1, "");
+        assert_eq!(v1, "Halo ");
+
+        let (t2, v2) = s.push("nk>cek dulu</thi");
+        assert_eq!(t2, "cek dulu");
+        assert_eq!(v2, "");
+
+        let (t3, v3) = s.push("nk>Tuan Damar!");
+        assert_eq!(t3, "");
+        assert_eq!(v3, "Tuan Damar!");
+    }
+
+    async fn spawn_mock_server(response_body: String) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    response_body.len(),
+                    response_body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        format!("http://{}", addr)
+    }
+
+    #[tokio::test]
+    async fn chat_stream_parses_native_thinking_and_inline_think() {
+        let body = concat!(
+            "{\"message\":{\"role\":\"assistant\",\"content\":\"\",\"thinking\":\"mikir1 \"},\"done\":false}\n",
+            "{\"message\":{\"role\":\"assistant\",\"content\":\"<think>mikir2</think>Halo Tuan Damar\"},\"done\":true,\"eval_count\":20,\"eval_duration\":1000000000}\n"
+        ).to_string();
+        let url = spawn_mock_server(body).await;
+        let client = OllamaClient::new(url).unwrap();
+
+        let req = ChatRequest {
+            model: "raksaka-qwen3.5:9b".into(),
+            messages: vec![ChatMessage::user("hi")],
+            stream: true,
+            think: Some(true),
+            tools: None,
+            options: None,
+            keep_alive: None,
+        };
+
+        let mut rx = client.chat_stream(req, CancellationToken::new()).await.unwrap();
+        let mut thinking = String::new();
+        let mut content = String::new();
+        let mut tps = None;
+
+        while let Some(item) = rx.recv().await {
+            let chunk = item.unwrap();
+            if let Some(ref t) = chunk.thinking_delta {
+                thinking.push_str(t);
+            }
+            if let Some(ref c) = chunk.content_delta {
+                content.push_str(c);
+            }
+            if chunk.done {
+                tps = chunk.tokens_per_sec();
+            }
+        }
+
+        assert_eq!(thinking, "mikir1 mikir2");
+        assert_eq!(content, "Halo Tuan Damar");
+        assert_eq!(tps, Some(20.0));
+    }
+
+    #[tokio::test]
+    async fn chat_stream_respects_cancellation_token() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = sock.read(&mut buf).await;
+                let headers = "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nTransfer-Encoding: chunked\r\n\r\n";
+                let _ = sock.write_all(headers.as_bytes()).await;
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        });
+
+        let client = OllamaClient::new(format!("http://{}", addr)).unwrap();
+        let cancel = CancellationToken::new();
+        let req = ChatRequest {
+            model: "raksaka-qwen3.5:9b".into(),
+            messages: vec![ChatMessage::user("test")],
+            stream: true,
+            think: None,
+            tools: None,
+            options: None,
+            keep_alive: None,
+        };
+
+        let mut rx = client.chat_stream(req, cancel.clone()).await.unwrap();
+        cancel.cancel();
+        let res = rx.recv().await.unwrap();
+        assert!(matches!(res, Err(LlmError::Cancelled)));
+    }
+
+    #[tokio::test]
+    async fn endpoints_show_create_unload_tags_ps() {
+        // /api/show
+        let show_url = spawn_mock_server(
+            r#"{"capabilities":["completion","vision"],"projector_info":{"arch":"clip"}}"#.into(),
+        )
+        .await;
+        let show_client = OllamaClient::new(show_url).unwrap();
+        let show = show_client.show_model("raksaka-qwen3.5:9b").await.unwrap();
+        assert!(show.capabilities.contains(&"vision".to_string()));
+        assert!(show.projector_info.is_some());
+
+        // /api/create
+        let create_url = spawn_mock_server(r#"{"status":"success"}"#.into()).await;
+        let create_client = OllamaClient::new(create_url).unwrap();
+        let created = create_client
+            .create_model(CreateModelRequest {
+                model: "raksaka-qwen3.5:9b".into(),
+                from: "huihui_ai/qwen3.5-abliterated:9b".into(),
+                system: Some("sys".into()),
+                parameters: None,
+                stream: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(created.status.as_deref(), Some("success"));
+
+        // /api/generate unload (keep_alive: 0)
+        let unload_url = spawn_mock_server(r#"{"done":true}"#.into()).await;
+        let unload_client = OllamaClient::new(unload_url).unwrap();
+        unload_client.unload_model("raksaka-qwen3.5:9b").await.unwrap();
+
+        // /api/tags
+        let tags_url = spawn_mock_server(r#"{"models":[{"name":"raksaka-qwen3.5:9b","size":123}]}"#.into()).await;
+        let tags_client = OllamaClient::new(tags_url).unwrap();
+        let tags = tags_client.list_tags().await.unwrap();
+        assert_eq!(tags.len(), 1);
+        assert_eq!(tags[0].name, "raksaka-qwen3.5:9b");
+
+        // /api/ps
+        let ps_url = spawn_mock_server(r#"{"models":[{"name":"raksaka-qwen3.5:9b","size_vram":4096}]}"#.into()).await;
+        let ps_client = OllamaClient::new(ps_url).unwrap();
+        let ps = ps_client.list_ps().await.unwrap();
+        assert_eq!(ps.len(), 1);
+        assert_eq!(ps[0].size_vram, Some(4096));
+    }
+}

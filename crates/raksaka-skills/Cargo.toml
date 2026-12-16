@@ -1,0 +1,18 @@
+[package]
+name = "raksaka-skills"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+raksaka-llm = { path = "../raksaka-llm" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+thiserror = "2"
+tokio = { version = "1", features = ["sync", "time"] }
+tokio-util = "0.7"
+tracing = "0.1"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util"] }

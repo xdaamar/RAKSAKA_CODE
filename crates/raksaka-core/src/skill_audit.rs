@@ -1,0 +1,135 @@
+use crate::events::{AuditStatus, SkillAuditResult};
+use std::collections::BTreeSet;
+
+const HEADER_PREFIX: &str = "SKILL YANG DIPAKAI:";
+
+/// Verifies that the LLM's `SKILL YANG DIPAKAI:` header matches the skills
+/// actually routed and executed by the Rust engine (PRD FR-03.5).
+pub struct SkillAuditVerifier;
+
+impl SkillAuditVerifier {
+    pub fn verify(response_text: &str, actual_skills: &[String]) -> SkillAuditResult {
+        let actual_set: BTreeSet<String> = actual_skills
+            .iter()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let actual_by_engine: Vec<String> = actual_set.iter().cloned().collect();
+
+        let Some(reported) = parse_skill_header(response_text) else {
+            return SkillAuditResult {
+                reported_by_llm: Vec::new(),
+                actual_by_engine,
+                status: AuditStatus::MissingHeader,
+            };
+        };
+
+        let reported_set: BTreeSet<String> = reported
+            .iter()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let reported_by_llm: Vec<String> = reported_set.iter().cloned().collect();
+
+        let status = if reported_set == actual_set {
+            AuditStatus::Verified
+        } else {
+            AuditStatus::Mismatch
+        };
+
+        SkillAuditResult {
+            reported_by_llm,
+            actual_by_engine,
+            status,
+        }
+    }
+
+    pub fn format_badge(result: &SkillAuditResult) -> String {
+        match result.status {
+            AuditStatus::Verified => "[✓ Terverifikasi Engine]".to_string(),
+            AuditStatus::Mismatch | AuditStatus::MissingHeader => {
+                if result.actual_by_engine.is_empty() {
+                    "[⚠ Aktual Engine: Tidak Ada (Direct)]".to_string()
+                } else {
+                    format!(
+                        "[⚠ Aktual Engine: {}]",
+                        result.actual_by_engine.join(", ")
+                    )
+                }
+            }
+        }
+    }
+}
+
+/// Parse `SKILL YANG DIPAKAI: ...` from the response text (skipping leading blank lines).
+pub fn parse_skill_header(response_text: &str) -> Option<Vec<String>> {
+    for line in response_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        // Check case-insensitively on the prefix
+        if trimmed.len() >= HEADER_PREFIX.len()
+            && trimmed[..HEADER_PREFIX.len()].eq_ignore_ascii_case(HEADER_PREFIX)
+        {
+            let rest = trimmed[HEADER_PREFIX.len()..].trim();
+            if rest.is_empty()
+                || rest.eq_ignore_ascii_case("tidak ada (direct)")
+                || rest.eq_ignore_ascii_case("tidak ada")
+                || rest.eq_ignore_ascii_case("none")
+                || rest == "-"
+            {
+                return Some(Vec::new());
+            }
+            let skills = rest
+                .split(',')
+                .map(|s| s.trim().trim_matches('`').to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            return Some(skills);
+        }
+        // Only inspect the first non-empty line per PRD FR-03.3
+        return None;
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verifies_matching_skills() {
+        let resp = "SKILL YANG DIPAKAI: systematic-debug, git-ops\n\nIni analisisnya, Tuan Damar.";
+        let actual = vec!["git-ops".to_string(), "systematic-debug".to_string()];
+        let res = SkillAuditVerifier::verify(resp, &actual);
+        assert_eq!(res.status, AuditStatus::Verified);
+        assert_eq!(SkillAuditVerifier::format_badge(&res), "[✓ Terverifikasi Engine]");
+    }
+
+    #[test]
+    fn verifies_direct_no_skills() {
+        let resp = "SKILL YANG DIPAKAI: Tidak Ada (Direct)\n\nHalo Tuan Damar!";
+        let res = SkillAuditVerifier::verify(resp, &[]);
+        assert_eq!(res.status, AuditStatus::Verified);
+    }
+
+    #[test]
+    fn detects_mismatch_and_missing_header() {
+        let mismatch_resp = "SKILL YANG DIPAKAI: web-client\n\nDone.";
+        let res = SkillAuditVerifier::verify(mismatch_resp, &["sec-audit".to_string()]);
+        assert_eq!(res.status, AuditStatus::Mismatch);
+        assert_eq!(
+            SkillAuditVerifier::format_badge(&res),
+            "[⚠ Aktual Engine: sec-audit]"
+        );
+
+        let missing_resp = "Langsung jawab tanpa header.";
+        let res2 = SkillAuditVerifier::verify(missing_resp, &[]);
+        assert_eq!(res2.status, AuditStatus::MissingHeader);
+        assert_eq!(
+            SkillAuditVerifier::format_badge(&res2),
+            "[⚠ Aktual Engine: Tidak Ada (Direct)]"
+        );
+    }
+}
