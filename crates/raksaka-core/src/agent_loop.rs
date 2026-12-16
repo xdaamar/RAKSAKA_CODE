@@ -17,8 +17,8 @@ use raksaka_memory::{
     now_unix_secs, ExecutedToolRecord as DbExecutedToolRecord, MemoryStore, SessionCheckpoint,
 };
 use raksaka_skills::{
-    calibrate_brain, load_skills_from_dir, probe_all_clis, probe_skills_availability,
-    CalibrationConfig, SkillRouter, DEFAULT_BAKED_MODEL,
+    calibrate_brain, load_embedded_default_skills, load_skills_from_dir, probe_all_clis,
+    probe_skills_availability, CalibrationConfig, SkillRouter, DEFAULT_BAKED_MODEL,
 };
 use raksaka_tools::code_reader::{format_outline, outline_file, read_range};
 use raksaka_tools::fs_atomic::{apply_patch_atomic, undo_last_turn_db, MemoryUndoAdapter};
@@ -93,10 +93,15 @@ impl AgentEngine {
         event_tx: mpsc::Sender<EngineEvent>,
     ) -> Result<Self, String> {
         let llm = OllamaClient::new(&config.ollama_base_url).map_err(|e| e.to_string())?;
-        let manifests = if config.skills_dir.exists() {
+        let from_disk = if config.skills_dir.exists() {
             load_skills_from_dir(&config.skills_dir).unwrap_or_default()
         } else {
             Vec::new()
+        };
+        let manifests = if from_disk.is_empty() {
+            load_embedded_default_skills().unwrap_or_default()
+        } else {
+            from_disk
         };
         let cli_report = probe_all_clis();
         let (availability, _) = probe_skills_availability(&manifests, &cli_report, false);
@@ -523,7 +528,22 @@ impl AgentEngine {
             let mut rx = match self.llm.chat_stream(req, cancel.clone()).await {
                 Ok(rx) => rx,
                 Err(e) => {
-                    self.emit_log("ERROR", "LLM", &e.to_string()).await;
+                    let err_str = e.to_string();
+                    self.emit_log("ERROR", "LLM", &err_str).await;
+                    let guidance = format!(
+                        "SKILL YANG DIPAKAI: Tidak Ada (Direct)\n\n\
+                        Gagal terhubung ke Ollama ({}).\n\
+                        Pastikan Ollama sudah berjalan, model dasar sudah di-pull (`ollama pull huihui_ai/qwen3.5-abliterated:9b`), \
+                        dan jalankan **1-Click Calibrate** di Tab 3 (Rules & Skills).\n\
+                        Detail error: {err_str}",
+                        self.config.ollama_base_url
+                    );
+                    let _ = self
+                        .event_tx
+                        .send(EngineEvent::FormattedStreamDelta(FormattedDelta::PlainText(
+                            guidance,
+                        )))
+                        .await;
                     break;
                 }
             };
@@ -902,7 +922,12 @@ mod tests {
     async fn engine_initializes_and_blocks_critical_os_tool_calls() {
         let mem = Arc::new(MemoryStore::open_in_memory().unwrap());
         let (tx, _rx) = mpsc::channel(16);
-        let mut engine = AgentEngine::new(AgentConfig::default(), mem, tx).unwrap();
+        let cfg = AgentConfig {
+            skills_dir: PathBuf::from("nonexistent_skills_dir_for_fallback_test"),
+            ..Default::default()
+        };
+        let mut engine = AgentEngine::new(cfg, mem, tx).unwrap();
+        assert_eq!(engine.router.manifests().count(), 9);
         let (_cmd_tx, mut cmd_rx) = mpsc::channel(4);
 
         let err = engine

@@ -14,8 +14,8 @@ pub use cli_probe::{
     probe_all_clis, probe_skills_availability, CliProbeReport, CliToolStatus, SkillAvailabilityInfo,
 };
 pub use manifest::{
-    estimate_tokens, load_skills_from_dir, parse_skill_md, ManifestError, SkillManifest,
-    SkillTriggers, MAX_SKILL_TOKENS,
+    estimate_tokens, load_embedded_default_skills, load_skills_from_dir, parse_skill_md,
+    ManifestError, SkillManifest, SkillTriggers, MAX_SKILL_TOKENS,
 };
 pub use router::{
     RouteDecision, RouterError, SkillMatchScore, SkillRouter, CORE_TOOLS, MAX_ACTIVE_SKILLS,

@@ -141,6 +141,29 @@ pub fn load_skills_from_dir(skills_dir: &Path) -> Result<Vec<SkillManifest>, Man
     Ok(manifests)
 }
 
+const EMBEDDED_DEFAULT_SKILLS: &[&str] = &[
+    include_str!("../../../skills/git-ops/SKILL.md"),
+    include_str!("../../../skills/live-docs/SKILL.md"),
+    include_str!("../../../skills/local-data/SKILL.md"),
+    include_str!("../../../skills/sec-audit/SKILL.md"),
+    include_str!("../../../skills/spec-verify/SKILL.md"),
+    include_str!("../../../skills/structural-code/SKILL.md"),
+    include_str!("../../../skills/systematic-debug/SKILL.md"),
+    include_str!("../../../skills/visual-inspector/SKILL.md"),
+    include_str!("../../../skills/web-client/SKILL.md"),
+];
+
+/// Load all 9 default MECE skills embedded directly into the binary via `include_str!`.
+/// Ensures standalone `raksaka.exe` works without an external `skills/` directory.
+pub fn load_embedded_default_skills() -> Result<Vec<SkillManifest>, ManifestError> {
+    let mut manifests = Vec::with_capacity(EMBEDDED_DEFAULT_SKILLS.len());
+    for raw in EMBEDDED_DEFAULT_SKILLS {
+        manifests.push(parse_skill_md(raw)?);
+    }
+    manifests.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(manifests)
+}
+
 fn split_frontmatter(content: &str) -> Result<(&str, &str), ManifestError> {
     let trimmed = content.trim_start_matches('\u{feff}');
     let rest = trimmed
@@ -232,6 +255,20 @@ mod tests {
             assert!(!skill.commands_block.is_empty());
             assert!(!skill.anti_patterns_block.is_empty());
             assert!(!skill.output_contract_block.is_empty());
+        }
+    }
+
+    #[test]
+    fn loads_and_validates_all_nine_embedded_skills() {
+        let skills = load_embedded_default_skills().unwrap();
+        assert_eq!(skills.len(), 9, "Expected 9 embedded default skills");
+        for skill in &skills {
+            assert!(
+                skill.estimated_tokens <= MAX_SKILL_TOKENS,
+                "Embedded skill {} exceeded 450 tokens: {}",
+                skill.id,
+                skill.estimated_tokens
+            );
         }
     }
 
