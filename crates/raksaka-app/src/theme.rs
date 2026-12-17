@@ -28,9 +28,15 @@ pub mod colors {
     pub const BG_CARD: COLORREF = rgb(0x1A, 0x1D, 0x22); // #1A1D22
     pub const BG_COMPOSER: COLORREF = rgb(0x16, 0x19, 0x1E); // #16191E
     pub const BG_USER_BUBBLE: COLORREF = rgb(0x1F, 0x25, 0x2E);
+    pub const BG_BUTTON: COLORREF = rgb(0x21, 0x26, 0x2D); // #21262D
+    pub const BG_BUTTON_HOVER: COLORREF = rgb(0x2B, 0x32, 0x3C); // #2B323C
+    pub const BG_DISABLED: COLORREF = rgb(0x15, 0x18, 0x1D); // #15181D
+    pub const BG_BADGE: COLORREF = rgb(0x16, 0x1A, 0x20); // #161A20
     pub const BORDER: COLORREF = rgb(0x2A, 0x2F, 0x37); // #2A2F37
+    pub const BORDER_DISABLED: COLORREF = rgb(0x24, 0x29, 0x30); // #242930
     pub const TEXT_PRIMARY: COLORREF = rgb(0xE6, 0xEA, 0xF0); // #E6EAF0
     pub const TEXT_SECONDARY: COLORREF = rgb(0x8B, 0x94, 0x9E); // #8B949E
+    pub const TEXT_DISABLED: COLORREF = rgb(0x52, 0x5A, 0x65); // #525A65
     pub const BG_CODE: COLORREF = rgb(0x0D, 0x0F, 0x12); // #0D0F12
     pub const ACCENT_GREEN: COLORREF = rgb(0x3F, 0xB9, 0x50); // #3FB950
     pub const ACCENT_YELLOW: COLORREF = rgb(0xD2, 0x99, 0x22); // #D29922
@@ -144,8 +150,13 @@ pub struct ThemeResources {
     pub brush_card: HBRUSH,
     pub brush_composer: HBRUSH,
     pub brush_user_bubble: HBRUSH,
+    pub brush_button: HBRUSH,
+    pub brush_button_hover: HBRUSH,
+    pub brush_disabled: HBRUSH,
+    pub brush_badge: HBRUSH,
     pub brush_code: HBRUSH,
     pub brush_border: HBRUSH,
+    pub brush_border_disabled: HBRUSH,
     pub brush_green: HBRUSH,
     pub brush_yellow: HBRUSH,
     pub brush_red: HBRUSH,
@@ -230,8 +241,13 @@ impl ThemeResources {
                 brush_card: CreateSolidBrush(colors::BG_CARD),
                 brush_composer: CreateSolidBrush(colors::BG_COMPOSER),
                 brush_user_bubble: CreateSolidBrush(colors::BG_USER_BUBBLE),
+                brush_button: CreateSolidBrush(colors::BG_BUTTON),
+                brush_button_hover: CreateSolidBrush(colors::BG_BUTTON_HOVER),
+                brush_disabled: CreateSolidBrush(colors::BG_DISABLED),
+                brush_badge: CreateSolidBrush(colors::BG_BADGE),
                 brush_code: CreateSolidBrush(colors::BG_CODE),
                 brush_border: CreateSolidBrush(colors::BORDER),
+                brush_border_disabled: CreateSolidBrush(colors::BORDER_DISABLED),
                 brush_green: CreateSolidBrush(colors::ACCENT_GREEN),
                 brush_yellow: CreateSolidBrush(colors::ACCENT_YELLOW),
                 brush_red: CreateSolidBrush(colors::ACCENT_RED),
@@ -327,8 +343,13 @@ impl Drop for ThemeResources {
             let _ = DeleteObject(self.brush_card);
             let _ = DeleteObject(self.brush_composer);
             let _ = DeleteObject(self.brush_user_bubble);
+            let _ = DeleteObject(self.brush_button);
+            let _ = DeleteObject(self.brush_button_hover);
+            let _ = DeleteObject(self.brush_disabled);
+            let _ = DeleteObject(self.brush_badge);
             let _ = DeleteObject(self.brush_code);
             let _ = DeleteObject(self.brush_border);
+            let _ = DeleteObject(self.brush_border_disabled);
             let _ = DeleteObject(self.brush_green);
             let _ = DeleteObject(self.brush_yellow);
             let _ = DeleteObject(self.brush_red);

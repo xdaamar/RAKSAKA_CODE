@@ -46,15 +46,27 @@ pub fn draw_header(
             bottom: HEADER_TOTAL_HEIGHT - 8,
         };
         let active = state.active_tab == tab;
-        let bg = if active { theme.brush_bg } else { theme.brush_card };
-        let border = if active { theme.brush_blue } else { theme.brush_border };
-        let fg = if active { colors::TEXT_PRIMARY } else { colors::TEXT_SECONDARY };
-        draw_card(hdc, &rect, bg, border);
-        draw_text_centered(hdc, &rect, label, theme.font_ui_small, fg);
-        hits.push(HitTarget {
-            rect,
-            action: HitAction::SelectTab(tab),
-        });
+        if active {
+            draw_card(hdc, &rect, theme.brush_bg, theme.brush_blue);
+            draw_text_centered(hdc, &rect, label, theme.font_ui_small, colors::TEXT_PRIMARY);
+            hits.push(HitTarget {
+                rect,
+                action: HitAction::SelectTab(tab),
+            });
+        } else {
+            draw_button(
+                hdc,
+                rect,
+                label,
+                theme.brush_card,
+                theme.brush_border,
+                colors::TEXT_SECONDARY,
+                theme,
+                HitAction::SelectTab(tab),
+                state.hovered_action.as_ref(),
+                hits,
+            );
+        }
         x += w + 6;
     }
 
@@ -81,6 +93,7 @@ pub fn draw_header(
         colors::INLINE_CODE,
         theme,
         HitAction::PickWorkspaceFolder,
+        state.hovered_action.as_ref(),
         hits,
     );
     let left_used = ws_rect.right + 12;

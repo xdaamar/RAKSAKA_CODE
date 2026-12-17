@@ -8,8 +8,8 @@ use windows::Win32::Graphics::Gdi::{
 use crate::app_state::{AppState, BubbleBlock, BubbleRole, ChatBubble, HitAction, HitTarget};
 use crate::theme::{banner_target_rect, colors, ThemeResources};
 use crate::widgets::{
-    draw_button, draw_card, draw_text_centered, draw_text_line, draw_text_line_flags,
-    draw_text_wrapped, measure_button_width, measure_text_wrapped,
+    draw_button, draw_card, draw_disabled_button, draw_text_centered, draw_text_line,
+    draw_text_line_flags, draw_text_wrapped, measure_button_width, measure_text_wrapped,
 };
 
 pub fn draw_chat_viewport(
@@ -278,17 +278,22 @@ fn draw_empty_home_state(
             right: card_rect.right - 10,
             bottom: card_rect.top + (card_h - 28) / 2 + 28,
         };
-        draw_button(
-            hdc,
-            btn_rect,
-            &btn_lbl,
-            theme.brush_bg,
-            theme.brush_green,
-            colors::ACCENT_GREEN,
-            theme,
-            HitAction::RunCalibration,
-            chrome_hits,
-        );
+        if state.calibrating_active {
+            draw_disabled_button(hdc, btn_rect, &btn_lbl, theme);
+        } else {
+            draw_button(
+                hdc,
+                btn_rect,
+                &btn_lbl,
+                theme.brush_bg,
+                theme.brush_green,
+                colors::ACCENT_GREEN,
+                theme,
+                HitAction::RunCalibration,
+                state.hovered_action.as_ref(),
+                chrome_hits,
+            );
+        }
         y += card_h + 14;
     }
 
@@ -325,6 +330,7 @@ fn draw_empty_home_state(
             colors::INLINE_CODE,
             theme,
             HitAction::QuickPrompt(prompt),
+            state.hovered_action.as_ref(),
             chrome_hits,
         );
         cx += *w + 8;

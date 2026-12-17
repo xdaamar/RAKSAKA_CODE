@@ -7,7 +7,8 @@ use crate::theme::{colors, ThemeResources};
 use crate::widgets::charts::{draw_btop_segmented_bar, draw_sparkline};
 use crate::widgets::status_strip::HEADER_TOTAL_HEIGHT;
 use crate::widgets::{
-    color_for_health, draw_button, draw_card, draw_text_line, measure_button_width,
+    color_for_health, draw_button, draw_card, draw_disabled_button, draw_text_line,
+    measure_button_width,
 };
 
 pub fn draw_monitor_tab(
@@ -87,22 +88,32 @@ pub fn draw_monitor_tab(
         false,
     );
 
-    draw_button(
-        hdc,
-        RECT {
-            left: banner_rect.right - unload_w - pause_w - 20,
-            top: banner_rect.top + 9,
-            right: banner_rect.right - unload_w - 20,
-            bottom: banner_rect.bottom - 9,
-        },
-        pause_lbl,
-        theme.brush_bg,
-        theme.brush_yellow,
-        colors::ACCENT_YELLOW,
-        theme,
-        HitAction::PauseBreak,
-        hits,
-    );
+    let pause_rect = RECT {
+        left: banner_rect.right - unload_w - pause_w - 20,
+        top: banner_rect.top + 9,
+        right: banner_rect.right - unload_w - 20,
+        bottom: banner_rect.bottom - 9,
+    };
+    if matches!(
+        state.lifecycle,
+        raksaka_core::events::AgentLifecycleState::Idle
+            | raksaka_core::events::AgentLifecycleState::PausedForBreak
+    ) {
+        draw_disabled_button(hdc, pause_rect, pause_lbl, theme);
+    } else {
+        draw_button(
+            hdc,
+            pause_rect,
+            pause_lbl,
+            theme.brush_bg,
+            theme.brush_yellow,
+            colors::ACCENT_YELLOW,
+            theme,
+            HitAction::PauseBreak,
+            state.hovered_action.as_ref(),
+            hits,
+        );
+    }
     draw_button(
         hdc,
         RECT {
@@ -117,6 +128,7 @@ pub fn draw_monitor_tab(
         colors::ACCENT_RED,
         theme,
         HitAction::UnloadModel,
+        state.hovered_action.as_ref(),
         hits,
     );
     y += banner_h + 10;
@@ -302,6 +314,7 @@ pub fn draw_monitor_tab(
             if active { colors::TEXT_PRIMARY } else { colors::TEXT_SECONDARY },
             theme,
             HitAction::SetLogFilter(f),
+            state.hovered_action.as_ref(),
             hits,
         );
         fx += fw + 6;
@@ -309,22 +322,28 @@ pub fn draw_monitor_tab(
 
     let clr_lbl = "Clear Logs";
     let clr_w = measure_button_width(hdc, theme.font_ui_small, clr_lbl, 10);
-    draw_button(
-        hdc,
-        RECT {
-            left: log_rect.right - clr_w - 10,
-            top: fy,
-            right: log_rect.right - 10,
-            bottom: fy + 24,
-        },
-        clr_lbl,
-        theme.brush_card,
-        theme.brush_border,
-        colors::ACCENT_RED,
-        theme,
-        HitAction::ClearLogs,
-        hits,
-    );
+    let clr_rect = RECT {
+        left: log_rect.right - clr_w - 10,
+        top: fy,
+        right: log_rect.right - 10,
+        bottom: fy + 24,
+    };
+    if state.logs.is_empty() {
+        draw_disabled_button(hdc, clr_rect, clr_lbl, theme);
+    } else {
+        draw_button(
+            hdc,
+            clr_rect,
+            clr_lbl,
+            theme.brush_card,
+            theme.brush_border,
+            colors::ACCENT_RED,
+            theme,
+            HitAction::ClearLogs,
+            state.hovered_action.as_ref(),
+            hits,
+        );
+    }
 
     let mut ly = log_rect.top + 36;
     let row_h = 18;

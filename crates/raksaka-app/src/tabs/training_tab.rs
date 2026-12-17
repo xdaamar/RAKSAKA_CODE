@@ -6,7 +6,8 @@ use crate::theme::{colors, ThemeResources};
 use crate::widgets::charts::draw_btop_segmented_bar;
 use crate::widgets::status_strip::HEADER_TOTAL_HEIGHT;
 use crate::widgets::{
-    draw_button, draw_card, draw_text_line, draw_text_line_flags, measure_button_width,
+    draw_button, draw_card, draw_disabled_button, draw_status_badge, draw_text_line,
+    draw_text_line_flags, measure_button_width,
 };
 
 pub fn draw_training_tab(
@@ -55,22 +56,28 @@ pub fn draw_training_tab(
         colors::TEXT_PRIMARY,
         false,
     );
-    draw_button(
-        hdc,
-        RECT {
-            left: roster_rect.right - ref_w - 10,
-            top: roster_rect.top + 8,
-            right: roster_rect.right - 10,
-            bottom: roster_rect.top + 32,
-        },
-        &ref_lbl,
-        theme.brush_bg,
-        theme.brush_border,
-        colors::ACCENT_BLUE,
-        theme,
-        HitAction::RefreshModels,
-        hits,
-    );
+    let ref_rect = RECT {
+        left: roster_rect.right - ref_w - 10,
+        top: roster_rect.top + 8,
+        right: roster_rect.right - 10,
+        bottom: roster_rect.top + 32,
+    };
+    if state.models_scanning {
+        draw_disabled_button(hdc, ref_rect, &ref_lbl, theme);
+    } else {
+        draw_button(
+            hdc,
+            ref_rect,
+            &ref_lbl,
+            theme.brush_bg,
+            theme.brush_border,
+            colors::ACCENT_BLUE,
+            theme,
+            HitAction::RefreshModels,
+            state.hovered_action.as_ref(),
+            hits,
+        );
+    }
 
     let prov_summary = if state.active_providers.is_empty() {
         "Provider aktif: Memindai Ollama / LM Studio / llama.cpp...".to_string()
@@ -171,41 +178,53 @@ pub fn draw_training_tab(
 
             let act_lbl = if is_active { "✓ Aktif" } else { "Pilih Aktif" };
             let act_w = measure_button_width(hdc, theme.font_ui_small, act_lbl, 8);
-            draw_button(
-                hdc,
-                RECT {
-                    left: card.left + 10,
-                    top: card.bottom - 24,
-                    right: card.left + 10 + act_w,
-                    bottom: card.bottom - 4,
-                },
-                act_lbl,
-                theme.brush_card,
-                if is_active { theme.brush_green } else { theme.brush_border },
-                if is_active { colors::ACCENT_GREEN } else { colors::TEXT_PRIMARY },
-                theme,
-                HitAction::SelectModel(idx),
-                hits,
-            );
+            let act_rect = RECT {
+                left: card.left + 10,
+                top: card.bottom - 24,
+                right: card.left + 10 + act_w,
+                bottom: card.bottom - 4,
+            };
+            if is_active {
+                draw_status_badge(hdc, act_rect, act_lbl, colors::ACCENT_GREEN, theme);
+            } else {
+                draw_button(
+                    hdc,
+                    act_rect,
+                    act_lbl,
+                    theme.brush_card,
+                    theme.brush_border,
+                    colors::TEXT_PRIMARY,
+                    theme,
+                    HitAction::SelectModel(idx),
+                    state.hovered_action.as_ref(),
+                    hits,
+                );
+            }
 
             let tgt_lbl = if is_target { "● Target Training" } else { "Target Training" };
             let tgt_w = measure_button_width(hdc, theme.font_ui_small, tgt_lbl, 8);
-            draw_button(
-                hdc,
-                RECT {
-                    left: card.left + 16 + act_w,
-                    top: card.bottom - 24,
-                    right: card.left + 16 + act_w + tgt_w,
-                    bottom: card.bottom - 4,
-                },
-                tgt_lbl,
-                theme.brush_card,
-                if is_target { theme.brush_blue } else { theme.brush_border },
-                if is_target { colors::ACCENT_BLUE } else { colors::INLINE_CODE },
-                theme,
-                HitAction::SelectTrainingTarget(idx),
-                hits,
-            );
+            let tgt_rect = RECT {
+                left: card.left + 16 + act_w,
+                top: card.bottom - 24,
+                right: card.left + 16 + act_w + tgt_w,
+                bottom: card.bottom - 4,
+            };
+            if is_target {
+                draw_status_badge(hdc, tgt_rect, tgt_lbl, colors::ACCENT_BLUE, theme);
+            } else {
+                draw_button(
+                    hdc,
+                    tgt_rect,
+                    tgt_lbl,
+                    theme.brush_card,
+                    theme.brush_border,
+                    colors::INLINE_CODE,
+                    theme,
+                    HitAction::SelectTrainingTarget(idx),
+                    state.hovered_action.as_ref(),
+                    hits,
+                );
+            }
 
             my += card_h;
         }
@@ -252,6 +271,7 @@ pub fn draw_training_tab(
         colors::ACCENT_BLUE,
         theme,
         HitAction::RefreshProcesses,
+        state.hovered_action.as_ref(),
         hits,
     );
 
@@ -330,20 +350,7 @@ pub fn draw_training_tab(
                 right: prow.right - 6,
                 bottom: prow.bottom - 2,
             };
-            draw_card(hdc, &badge_rect, theme.brush_card, theme.brush_blue);
-            draw_text_line_flags(
-                hdc,
-                &RECT {
-                    left: badge_rect.left + 8,
-                    top: badge_rect.top,
-                    right: badge_rect.right - 6,
-                    bottom: badge_rect.bottom,
-                },
-                badge_lbl,
-                theme.font_ui_small,
-                colors::ACCENT_BLUE,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
-            );
+            draw_status_badge(hdc, badge_rect, badge_lbl, colors::ACCENT_BLUE, theme);
         } else {
             draw_card(hdc, &prow, theme.brush_bg, theme.brush_border);
 
@@ -383,6 +390,7 @@ pub fn draw_training_tab(
                 colors::ACCENT_GREEN,
                 theme,
                 HitAction::CloseProcessSafe(proc_item.pid),
+                state.hovered_action.as_ref(),
                 hits,
             );
             draw_button(
@@ -402,6 +410,7 @@ pub fn draw_training_tab(
                     pid: proc_item.pid,
                     name: proc_item.name.clone(),
                 },
+                state.hovered_action.as_ref(),
                 hits,
             );
         }
@@ -471,6 +480,7 @@ pub fn draw_training_tab(
         act_col,
         theme,
         act,
+        state.hovered_action.as_ref(),
         hits,
     );
 

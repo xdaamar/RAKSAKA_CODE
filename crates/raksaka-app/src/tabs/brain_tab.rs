@@ -4,7 +4,10 @@ use windows::Win32::Graphics::Gdi::HDC;
 use crate::app_state::{AppState, HitAction, HitTarget};
 use crate::theme::{colors, ThemeResources};
 use crate::widgets::status_strip::HEADER_TOTAL_HEIGHT;
-use crate::widgets::{draw_button, draw_card, draw_text_line, measure_button_width};
+use crate::widgets::{
+    draw_button, draw_card, draw_disabled_button, draw_status_badge, draw_text_line,
+    measure_button_width,
+};
 
 pub fn draw_brain_tab(
     hdc: HDC,
@@ -73,6 +76,7 @@ pub fn draw_brain_tab(
         colors::INLINE_CODE,
         theme,
         HitAction::PickWorkspaceFolder,
+        state.hovered_action.as_ref(),
         hits,
     );
 
@@ -116,6 +120,7 @@ pub fn draw_brain_tab(
         colors::TEXT_PRIMARY,
         theme,
         HitAction::EditUserProfile,
+        state.hovered_action.as_ref(),
         hits,
     );
     bx += name_w + 8;
@@ -126,17 +131,23 @@ pub fn draw_brain_tab(
         "⚡ 1-Click Calibrate & Bake".to_string()
     };
     let cal_w = measure_button_width(hdc, theme.font_ui_small, &cal_lbl, 12);
-    draw_button(
-        hdc,
-        RECT { left: bx, top: btn_y, right: bx + cal_w, bottom: btn_y + btn_h },
-        &cal_lbl,
-        theme.brush_bg,
-        theme.brush_green,
-        colors::ACCENT_GREEN,
-        theme,
-        HitAction::RunCalibration,
-        hits,
-    );
+    let cal_btn_rect = RECT { left: bx, top: btn_y, right: bx + cal_w, bottom: btn_y + btn_h };
+    if state.calibrating_active {
+        draw_disabled_button(hdc, cal_btn_rect, &cal_lbl, theme);
+    } else {
+        draw_button(
+            hdc,
+            cal_btn_rect,
+            &cal_lbl,
+            theme.brush_bg,
+            theme.brush_green,
+            colors::ACCENT_GREEN,
+            theme,
+            HitAction::RunCalibration,
+            state.hovered_action.as_ref(),
+            hits,
+        );
+    }
     bx += cal_w + 8;
 
     let reprobe_lbl = "Cek Ulang CLI";
@@ -150,6 +161,7 @@ pub fn draw_brain_tab(
         colors::ACCENT_BLUE,
         theme,
         HitAction::ReprobeSkills,
+        state.hovered_action.as_ref(),
         hits,
     );
     bx += reprobe_w + 8;
@@ -165,6 +177,7 @@ pub fn draw_brain_tab(
         colors::INLINE_CODE,
         theme,
         HitAction::CopyOllamaEnv,
+        state.hovered_action.as_ref(),
         hits,
     );
     y += 124;
@@ -197,22 +210,32 @@ pub fn draw_brain_tab(
         colors::TEXT_PRIMARY,
         false,
     );
-    draw_button(
-        hdc,
-        RECT {
-            left: list_rect.right - repair_w - 12,
-            top: list_rect.top + 7,
-            right: list_rect.right - 12,
-            bottom: list_rect.top + 33,
-        },
-        &repair_lbl,
-        theme.brush_bg,
-        theme.brush_yellow,
-        colors::ACCENT_YELLOW,
-        theme,
-        HitAction::RepairMissingClis,
-        hits,
-    );
+    let has_missing_cli = state
+        .skills
+        .iter()
+        .any(|s| !s.cli_available && s.id != "visual-inspector");
+    let repair_rect = RECT {
+        left: list_rect.right - repair_w - 12,
+        top: list_rect.top + 7,
+        right: list_rect.right - 12,
+        bottom: list_rect.top + 33,
+    };
+    if state.cli_repair_active || !has_missing_cli {
+        draw_disabled_button(hdc, repair_rect, &repair_lbl, theme);
+    } else {
+        draw_button(
+            hdc,
+            repair_rect,
+            &repair_lbl,
+            theme.brush_bg,
+            theme.brush_yellow,
+            colors::ACCENT_YELLOW,
+            theme,
+            HitAction::RepairMissingClis,
+            state.hovered_action.as_ref(),
+            hits,
+        );
+    }
 
     let mut sy = list_rect.top + 40;
     let row_h = 34;
@@ -265,12 +288,12 @@ pub fn draw_brain_tab(
             true,
         );
 
-        let (cli_border, cli_fg) = if cli_lbl.eq_ignore_ascii_case("Ready") {
-            (theme.brush_green, colors::ACCENT_GREEN)
+        let cli_fg = if cli_lbl.eq_ignore_ascii_case("Ready") {
+            colors::ACCENT_GREEN
         } else if cli_lbl.eq_ignore_ascii_case("No Vision") {
-            (theme.brush_border, colors::TEXT_SECONDARY)
+            colors::TEXT_SECONDARY
         } else {
-            (theme.brush_yellow, colors::ACCENT_YELLOW)
+            colors::ACCENT_YELLOW
         };
 
         let cli_rect = RECT {
@@ -279,20 +302,7 @@ pub fn draw_brain_tab(
             right: row_rect.right - toggle_w - 16,
             bottom: row_rect.bottom - 4,
         };
-        draw_card(
-            hdc,
-            &cli_rect,
-            theme.brush_card,
-            cli_border,
-        );
-        draw_text_line(
-            hdc,
-            &RECT { left: cli_rect.left + 8, top: cli_rect.top, right: cli_rect.right - 6, bottom: cli_rect.bottom },
-            cli_lbl,
-            theme.font_ui_small,
-            cli_fg,
-            true,
-        );
+        draw_status_badge(hdc, cli_rect, cli_lbl, cli_fg, theme);
 
         draw_button(
             hdc,
@@ -308,6 +318,7 @@ pub fn draw_brain_tab(
             if skill.enabled { colors::ACCENT_GREEN } else { colors::TEXT_SECONDARY },
             theme,
             HitAction::ToggleSkill(skill.id.clone()),
+            state.hovered_action.as_ref(),
             hits,
         );
 

@@ -188,7 +188,7 @@ impl ChatBubble {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HitAction {
     SelectTab(ActiveTab),
     PickWorkspaceFolder,
@@ -288,6 +288,7 @@ pub struct AppState {
     /// Layered hit targets: chat_hits (lower priority) vs chrome_hits (header/toolbar/composer).
     pub chat_hit_targets: Vec<HitTarget>,
     pub chrome_hit_targets: Vec<HitTarget>,
+    pub hovered_action: Option<HitAction>,
 }
 
 impl AppState {
@@ -364,6 +365,7 @@ impl AppState {
 
             chat_hit_targets: Vec::new(),
             chrome_hit_targets: Vec::new(),
+            hovered_action: None,
         }
     }
 

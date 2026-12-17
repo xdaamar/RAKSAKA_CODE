@@ -163,11 +163,43 @@ pub fn draw_button(
     text_color: COLORREF,
     theme: &ThemeResources,
     action: HitAction,
+    hovered_action: Option<&HitAction>,
     hits: &mut Vec<HitTarget>,
 ) {
-    draw_card(hdc, &rect, bg_brush, border_brush);
+    let is_hovered = hovered_action == Some(&action);
+    let fill = if is_hovered {
+        theme.brush_button_hover
+    } else if bg_brush == theme.brush_bg || bg_brush == theme.brush_card {
+        theme.brush_button
+    } else {
+        bg_brush
+    };
+    let border = if is_hovered && border_brush == theme.brush_border {
+        theme.brush_blue
+    } else {
+        border_brush
+    };
+    draw_card(hdc, &rect, fill, border);
     draw_text_centered(hdc, &rect, label, theme.font_ui_small, text_color);
     hits.push(HitTarget { rect, action });
+}
+
+/// Non-interactive dimmed button (no HitTarget registered, IDC_ARROW cursor).
+pub fn draw_disabled_button(hdc: HDC, rect: RECT, label: &str, theme: &ThemeResources) {
+    draw_card(hdc, &rect, theme.brush_disabled, theme.brush_border_disabled);
+    draw_text_centered(hdc, &rect, label, theme.font_ui_small, colors::TEXT_DISABLED);
+}
+
+/// Flat non-clickable status badge (no raised button border, no HitTarget).
+pub fn draw_status_badge(
+    hdc: HDC,
+    rect: RECT,
+    label: &str,
+    text_color: COLORREF,
+    theme: &ThemeResources,
+) {
+    fill_rect(hdc, &rect, theme.brush_badge);
+    draw_text_centered(hdc, &rect, label, theme.font_ui_small, text_color);
 }
 
 pub fn color_for_health(level: raksaka_core::events::HealthLevel) -> COLORREF {

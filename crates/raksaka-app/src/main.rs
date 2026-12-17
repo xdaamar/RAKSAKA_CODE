@@ -41,7 +41,8 @@ use windows::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyState, VK_CONTROL, VK_RETURN, VK_SHIFT,
+    GetFocus, GetKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL, VK_RETURN,
+    VK_SHIFT,
 };
 use windows::Win32::UI::Shell::{
     DragAcceptFiles, DragFinish, DragQueryFileW, FileOpenDialog, IFileOpenDialog,
@@ -51,13 +52,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     GetClientRect, GetMessageW, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW,
     LoadCursorW, LoadIconW, MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage,
-    RegisterClassExW, SendMessageW, SetTimer, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
-    TranslateMessage, KillTimer, CW_USEDEFAULT, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE,
-    GWLP_USERDATA, GWLP_WNDPROC, IDC_ARROW, IDYES, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_YESNO,
-    MSG, SW_HIDE, SW_SHOW, WM_APP, WM_CHAR, WM_CLOSE, WM_CREATE, WM_CTLCOLOREDIT, WM_DESTROY,
-    WM_DROPFILES, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_PAINT, WM_SETFONT,
-    WM_SIZE, WM_TIMER, WNDCLASSEXW, WNDPROC, WS_BORDER, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
-    WS_VSCROLL,
+    RegisterClassExW, SendMessageW, SetCursor, SetTimer, SetWindowLongPtrW, SetWindowTextW,
+    ShowWindow, TranslateMessage, KillTimer, CW_USEDEFAULT, ES_AUTOHSCROLL, ES_AUTOVSCROLL,
+    ES_MULTILINE, GWLP_USERDATA, GWLP_WNDPROC, HTCLIENT, IDC_ARROW, IDC_HAND, IDYES,
+    MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_YESNO, MSG, SW_HIDE, SW_SHOW, WM_APP, WM_CHAR,
+    WM_CLOSE, WM_CREATE, WM_CTLCOLOREDIT, WM_DESTROY, WM_DROPFILES, WM_ERASEBKGND, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETCURSOR,
+    WM_SETFONT, WM_SIZE, WM_TIMER, WNDCLASSEXW, WNDPROC, WS_BORDER, WS_CHILD, WS_OVERLAPPEDWINDOW,
+    WS_VISIBLE, WS_VSCROLL,
 };
 
 use app_state::{ActiveTab, AppState, ChatBubble, HitAction};
@@ -71,6 +73,7 @@ use theme::{colors, wide, ThemeResources};
 use widgets::status_strip::draw_header;
 
 const WM_APP_ENGINE_EVENT: u32 = WM_APP + 1;
+const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
 const IDT_ANIM_TIMER: usize = 1;
 const CF_UNICODETEXT_ID: u32 = 13;
 const CF_DIB_ID: u32 = 8;
@@ -511,6 +514,50 @@ unsafe extern "system" fn main_wnd_proc(
                 handle_hit_action(hwnd, &ctx_rc, act);
             }
             LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let mut tme = TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            let _ = TrackMouseEvent(&mut tme);
+            if let Ok(mut ctx) = ctx_rc.try_borrow_mut() {
+                let new_hover = ctx.state.hit_test(x, y);
+                if new_hover != ctx.state.hovered_action {
+                    ctx.state.hovered_action = new_hover;
+                    drop(ctx);
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE_MSG => {
+            if let Ok(mut ctx) = ctx_rc.try_borrow_mut() {
+                if ctx.state.hovered_action.is_some() {
+                    ctx.state.hovered_action = None;
+                    drop(ctx);
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_SETCURSOR => {
+            let hit_code = (lparam.0 & 0xFFFF) as u32;
+            if hit_code == HTCLIENT {
+                let is_hand = ctx_rc
+                    .try_borrow()
+                    .ok()
+                    .is_some_and(|ctx| ctx.state.hovered_action.is_some());
+                let cur = LoadCursorW(None, if is_hand { IDC_HAND } else { IDC_ARROW })
+                    .unwrap_or_default();
+                let _ = SetCursor(cur);
+                return LRESULT(1);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_MOUSEWHEEL => {
             let delta = ((wparam.0 >> 16) as i16) as i32;

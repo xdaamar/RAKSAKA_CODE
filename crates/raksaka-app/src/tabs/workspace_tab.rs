@@ -9,8 +9,8 @@ use crate::theme::{banner_target_rect, colors, ThemeResources};
 use crate::widgets::chat_view::draw_chat_viewport;
 use crate::widgets::status_strip::HEADER_TOTAL_HEIGHT;
 use crate::widgets::{
-    draw_button, draw_card, draw_text_centered, draw_text_line, draw_text_line_flags,
-    measure_button_width,
+    draw_button, draw_card, draw_disabled_button, draw_text_centered, draw_text_line,
+    draw_text_line_flags, measure_button_width,
 };
 
 pub const COMPOSER_CARD_HEIGHT: i32 = 104;
@@ -108,6 +108,7 @@ pub fn draw_workspace_tab(
             colors::ACCENT_RED,
             theme,
             HitAction::ClearImage,
+            state.hovered_action.as_ref(),
             chrome_hits,
         );
     } else if let Some(toast) = &state.toast_message {
@@ -160,6 +161,7 @@ pub fn draw_workspace_tab(
         colors::INLINE_CODE,
         theme,
         HitAction::ImportImage,
+        state.hovered_action.as_ref(),
         chrome_hits,
     );
     lx += img_w + 8;
@@ -179,6 +181,7 @@ pub fn draw_workspace_tab(
         colors::TEXT_SECONDARY,
         theme,
         HitAction::ToggleThinkingGlobal,
+        state.hovered_action.as_ref(),
         chrome_hits,
     );
     lx += think_w + 8;
@@ -197,6 +200,7 @@ pub fn draw_workspace_tab(
         colors::ACCENT_BLUE,
         theme,
         HitAction::TogglePaceMode,
+        state.hovered_action.as_ref(),
         chrome_hits,
     );
     lx += pace_w + 8;
@@ -212,6 +216,7 @@ pub fn draw_workspace_tab(
         colors::TEXT_PRIMARY,
         theme,
         HitAction::UndoTurn,
+        state.hovered_action.as_ref(),
         chrome_hits,
     );
     lx += undo_w + 8;
@@ -268,6 +273,7 @@ pub fn draw_workspace_tab(
         colors::ACCENT_GREEN,
         theme,
         HitAction::SendPrompt,
+        state.hovered_action.as_ref(),
         chrome_hits,
     );
     rx -= send_w + 8;
@@ -284,6 +290,7 @@ pub fn draw_workspace_tab(
             colors::ACCENT_GREEN,
             theme,
             HitAction::Resume,
+            state.hovered_action.as_ref(),
             chrome_hits,
         );
         rx -= res_w + 8;
@@ -299,6 +306,7 @@ pub fn draw_workspace_tab(
             colors::ACCENT_YELLOW,
             theme,
             HitAction::UnloadModel,
+            state.hovered_action.as_ref(),
             chrome_hits,
         );
     } else if state.lifecycle != AgentLifecycleState::Idle {
@@ -313,6 +321,7 @@ pub fn draw_workspace_tab(
             colors::ACCENT_YELLOW,
             theme,
             HitAction::PauseBreak,
+            state.hovered_action.as_ref(),
             chrome_hits,
         );
     }
@@ -354,17 +363,28 @@ fn draw_model_picker_popover(
         colors::TEXT_PRIMARY,
         false,
     );
-    draw_button(
-        hdc,
-        RECT { left: pop.right - ref_w - 10, top: pop.top + 6, right: pop.right - 10, bottom: pop.top + 30 },
-        &ref_lbl,
-        theme.brush_bg,
-        theme.brush_border,
-        colors::ACCENT_BLUE,
-        theme,
-        HitAction::RefreshModels,
-        chrome_hits,
-    );
+    let ref_rect = RECT {
+        left: pop.right - ref_w - 10,
+        top: pop.top + 6,
+        right: pop.right - 10,
+        bottom: pop.top + 30,
+    };
+    if state.models_scanning {
+        draw_disabled_button(hdc, ref_rect, &ref_lbl, theme);
+    } else {
+        draw_button(
+            hdc,
+            ref_rect,
+            &ref_lbl,
+            theme.brush_bg,
+            theme.brush_border,
+            colors::ACCENT_BLUE,
+            theme,
+            HitAction::RefreshModels,
+            state.hovered_action.as_ref(),
+            chrome_hits,
+        );
+    }
 
     let mut ry = pop.top + 38;
     if state.discovered_models.is_empty() {
@@ -421,6 +441,7 @@ fn draw_model_picker_popover(
         colors::ACCENT_BLUE,
         theme,
         HitAction::SelectTab(ActiveTab::Training),
+        state.hovered_action.as_ref(),
         chrome_hits,
     );
 }
@@ -536,6 +557,7 @@ fn draw_onboarding_screen(
         colors::TEXT_PRIMARY,
         theme,
         HitAction::PickWorkspaceFolder,
+        state.hovered_action.as_ref(),
         chrome_hits,
     );
 
@@ -556,6 +578,7 @@ fn draw_onboarding_screen(
         colors::ACCENT_GREEN,
         theme,
         HitAction::CompleteOnboarding,
+        state.hovered_action.as_ref(),
         chrome_hits,
     );
 }
