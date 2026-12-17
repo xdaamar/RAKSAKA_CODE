@@ -909,7 +909,7 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "raksaka-app"
-version = "0.1.0"
+version = "1.0.2"
 dependencies = [
  "image",
  "raksaka-core",
@@ -921,7 +921,7 @@ dependencies = [
 
 [[package]]
 name = "raksaka-core"
-version = "0.1.0"
+version = "1.0.2"
 dependencies = [
  "raksaka-guard",
  "raksaka-llm",
@@ -937,7 +937,7 @@ dependencies = [
 
 [[package]]
 name = "raksaka-guard"
-version = "0.1.0"
+version = "1.0.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -947,7 +947,7 @@ dependencies = [
 
 [[package]]
 name = "raksaka-llm"
-version = "0.1.0"
+version = "1.0.2"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -964,7 +964,7 @@ dependencies = [
 
 [[package]]
 name = "raksaka-memory"
-version = "0.1.0"
+version = "1.0.2"
 dependencies = [
  "rusqlite",
  "serde",
@@ -974,7 +974,7 @@ dependencies = [
 
 [[package]]
 name = "raksaka-skills"
-version = "0.1.0"
+version = "1.0.2"
 dependencies = [
  "raksaka-llm",
  "reqwest",
@@ -991,7 +991,7 @@ dependencies = [
 
 [[package]]
 name = "raksaka-tools"
-version = "0.1.0"
+version = "1.0.2"
 dependencies = [
  "ignore",
  "raksaka-memory",

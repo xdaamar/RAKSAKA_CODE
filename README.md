@@ -84,7 +84,7 @@ Each skill in `skills/<id>/SKILL.md` (and embedded inside `raksaka.exe`) follows
 
 Download the latest Windows installer from **[GitHub Releases](https://github.com/xdaamar/RAKSAKA_CODE/releases)**:
 
-- **Windows Setup Installer:** `RaksakaCode-Setup-1.0.0-x64.exe` (per-user `%LOCALAPPDATA%\Programs\RaksakaCode`, zero admin/UAC prompt, Start Menu + Desktop shortcut, zero VC++ Redistributable required)
+- **Windows Setup Installer:** `RaksakaCode-Setup-1.0.2-x64.exe` (per-user `%LOCALAPPDATA%\Programs\RaksakaCode`, zero admin/UAC prompt, Start Menu + Desktop shortcut, zero VC++ Redistributable required)
 
 Verify checksum against `SHA256SUMS.txt` attached to each release.
 
@@ -125,7 +125,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo build --release -p raksaka-app
 
 # Package Windows Setup EXE (Inno Setup 6) and SHA256SUMS.txt
-.\scripts\build_release.ps1 -Version 1.0.0
+.\scripts\build_release.ps1 -Version 1.0.2
 ```
 
 </details>
