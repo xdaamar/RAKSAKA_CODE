@@ -57,6 +57,7 @@ pub struct SkillRuntimeStatus {
     pub id: String,
     pub enabled: bool,
     pub cli_available: bool,
+    pub status_label: String,
     pub domain: String,
     pub install_hint: String,
 }
@@ -122,6 +123,7 @@ pub enum UiCommand {
         base_model: String,
     },
     ReprobeSkills,
+    RepairMissingClis,
     RefreshModels {
         custom_endpoint: Option<String>,
     },

@@ -139,6 +139,17 @@ fn build_platform_command(command: &str) -> Command {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let mut cmd = Command::new("powershell.exe");
         cmd.args(["-NoProfile", "-NonInteractive", "-Command", command]);
+        if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+            let bin_dir = std::path::PathBuf::from(local_app)
+                .join("RaksakaCode")
+                .join("bin");
+            let current_path = std::env::var_os("PATH").unwrap_or_default();
+            let mut paths = vec![bin_dir];
+            paths.extend(std::env::split_paths(&current_path));
+            if let Ok(joined) = std::env::join_paths(paths) {
+                cmd.env("PATH", joined);
+            }
+        }
         cmd.creation_flags(CREATE_NO_WINDOW);
         cmd
     }

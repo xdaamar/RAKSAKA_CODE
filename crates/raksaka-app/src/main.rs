@@ -1019,6 +1019,18 @@ fn handle_hit_action(hwnd: HWND, ctx_rc: &SharedCtx, action: HitAction) {
             let ctx = ctx_rc.borrow();
             let _ = ctx.cmd_tx.send(UiCommand::ReprobeSkills);
         }
+        HitAction::RepairMissingClis => {
+            {
+                let mut ctx = ctx_rc.borrow_mut();
+                ctx.state.toast_level = "INFO".to_string();
+                ctx.state.toast_message =
+                    Some("Memperbaiki CLI yang belum terpasang...".to_string());
+                let _ = ctx.cmd_tx.send(UiCommand::RepairMissingClis);
+            }
+            unsafe {
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+        }
         HitAction::ToggleModelPicker => {
             let mut ctx = ctx_rc.borrow_mut();
             ctx.state.model_picker_open = !ctx.state.model_picker_open;

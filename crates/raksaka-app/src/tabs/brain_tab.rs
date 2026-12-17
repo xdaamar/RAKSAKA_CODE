@@ -174,18 +174,36 @@ pub fn draw_brain_tab(
     };
     draw_card(hdc, &list_rect, theme.brush_card, theme.brush_border);
 
+    let repair_lbl = "⚡ Perbaiki Missing CLI";
+    let repair_w = measure_button_width(hdc, theme.font_ui_small, repair_lbl, 10);
     draw_text_line(
         hdc,
         &RECT {
             left: list_rect.left + 12,
             top: list_rect.top + 10,
-            right: list_rect.right - 12,
+            right: list_rect.right - repair_w - 20,
             bottom: list_rect.top + 32,
         },
         "9 Default MECE Micro-Skills (Max <= 2 Skill & <= 6 Tool per Turn)",
         theme.font_ui_bold,
         colors::TEXT_PRIMARY,
         false,
+    );
+    draw_button(
+        hdc,
+        RECT {
+            left: list_rect.right - repair_w - 12,
+            top: list_rect.top + 7,
+            right: list_rect.right - 12,
+            bottom: list_rect.top + 33,
+        },
+        repair_lbl,
+        theme.brush_bg,
+        theme.brush_yellow,
+        colors::ACCENT_YELLOW,
+        theme,
+        HitAction::RepairMissingClis,
+        hits,
     );
 
     let mut sy = list_rect.top + 40;
@@ -218,7 +236,11 @@ pub fn draw_brain_tab(
 
         let toggle_lbl = if skill.enabled { "ON" } else { "OFF" };
         let toggle_w = measure_button_width(hdc, theme.font_ui_small, toggle_lbl, 12);
-        let cli_lbl = if skill.cli_available { "Ready" } else { "Missing CLI" };
+        let cli_lbl = if skill.status_label.is_empty() {
+            if skill.cli_available { "Ready" } else { "Missing CLI" }
+        } else {
+            skill.status_label.as_str()
+        };
         let cli_w = measure_button_width(hdc, theme.font_ui_small, cli_lbl, 10);
 
         draw_text_line(
@@ -235,6 +257,14 @@ pub fn draw_brain_tab(
             true,
         );
 
+        let (cli_border, cli_fg) = if cli_lbl.eq_ignore_ascii_case("Ready") {
+            (theme.brush_green, colors::ACCENT_GREEN)
+        } else if cli_lbl.eq_ignore_ascii_case("No Vision") {
+            (theme.brush_border, colors::TEXT_SECONDARY)
+        } else {
+            (theme.brush_yellow, colors::ACCENT_YELLOW)
+        };
+
         let cli_rect = RECT {
             left: row_rect.right - toggle_w - cli_w - 16,
             top: row_rect.top + 4,
@@ -245,14 +275,14 @@ pub fn draw_brain_tab(
             hdc,
             &cli_rect,
             theme.brush_card,
-            if skill.cli_available { theme.brush_green } else { theme.brush_yellow },
+            cli_border,
         );
         draw_text_line(
             hdc,
             &RECT { left: cli_rect.left + 8, top: cli_rect.top, right: cli_rect.right - 6, bottom: cli_rect.bottom },
             cli_lbl,
             theme.font_ui_small,
-            if skill.cli_available { colors::ACCENT_GREEN } else { colors::ACCENT_YELLOW },
+            cli_fg,
             true,
         );
 

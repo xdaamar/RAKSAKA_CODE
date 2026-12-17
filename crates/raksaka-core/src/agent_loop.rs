@@ -23,8 +23,8 @@ use raksaka_memory::{
 use raksaka_skills::{
     calibrate_brain, calibrated_model_slug, compute_rules_sha256, load_builtin_core_prompt,
     load_embedded_default_skills, load_skills_from_dir, probe_all_clis, probe_skills_availability,
-    run_training_pipeline, CalibrationConfig, SkillManifest, SkillRouter, DEFAULT_BAKED_MODEL,
-    DEFAULT_BASE_MODEL,
+    repair_missing_clis, run_training_pipeline, CalibrationConfig, SkillManifest, SkillRouter,
+    DEFAULT_BAKED_MODEL, DEFAULT_BASE_MODEL,
 };
 use raksaka_tools::code_reader::{format_outline, list_dir, outline_file, read_range};
 use raksaka_tools::fs_atomic::{apply_patch_atomic, undo_last_turn_db, MemoryUndoAdapter};
@@ -79,6 +79,7 @@ pub struct AgentEngine {
     active_provider: LocalProvider,
     active_endpoint: String,
     active_is_trained: bool,
+    active_supports_vision: bool,
     last_discovery: DiscoveryReport,
     memory: Arc<MemoryStore>,
     llm: OllamaClient,
@@ -130,6 +131,7 @@ impl AgentEngine {
             active_provider: LocalProvider::Ollama,
             active_endpoint,
             active_is_trained: false,
+            active_supports_vision: false,
             last_discovery: DiscoveryReport::default(),
             memory,
             llm,
@@ -399,6 +401,39 @@ impl AgentEngine {
                 active_providers: self.last_discovery.active_providers.clone(),
             })
             .await;
+
+        self.refresh_active_vision_and_skills().await;
+    }
+
+    async fn refresh_active_vision_and_skills(&mut self) {
+        let mut supports_vision = self
+            .last_discovery
+            .models
+            .iter()
+            .find(|m| m.id == self.config.base_model && m.provider == self.active_provider)
+            .and_then(|m| m.supports_vision);
+
+        if supports_vision.is_none() && self.active_provider == LocalProvider::Ollama {
+            if let Ok(info) = self
+                .vision_cache
+                .probe_capability(&self.llm, &self.config.model_name)
+                .await
+            {
+                supports_vision = Some(info.supports_vision);
+            }
+        }
+
+        self.active_supports_vision = supports_vision.unwrap_or(false);
+        let cli_report = probe_all_clis();
+        let (avail, _) =
+            probe_skills_availability(&self.manifests, &cli_report, self.active_supports_vision);
+        self.availability = avail;
+
+        let statuses = self.build_skill_statuses();
+        let _ = self
+            .event_tx
+            .send(EngineEvent::SkillStatusesUpdated(statuses))
+            .await;
     }
 
     async fn emit_process_advisor(&self) {
@@ -450,7 +485,16 @@ impl AgentEngine {
             .map(|m| {
                 let enabled = !self.disabled_skills.contains(&m.id);
                 let cli_available = self.availability.get(&m.id).copied().unwrap_or(true);
-                let install_hint = if m.requires_cli.is_empty() {
+                let status_label = if m.requires_vision && !self.active_supports_vision {
+                    "No Vision".to_string()
+                } else if cli_available {
+                    "Ready".to_string()
+                } else {
+                    "Missing CLI".to_string()
+                };
+                let install_hint = if m.requires_vision {
+                    "Membutuhkan model Vision (mis. qwen3.5)".to_string()
+                } else if m.requires_cli.is_empty() {
                     "Built-in".to_string()
                 } else {
                     format!("Install CLI: {}", m.requires_cli.join(", "))
@@ -459,6 +503,7 @@ impl AgentEngine {
                     id: m.id.clone(),
                     enabled,
                     cli_available,
+                    status_label,
                     domain: m.when_block.lines().next().unwrap_or(&m.id).trim().to_string(),
                     install_hint,
                 }
@@ -488,7 +533,11 @@ impl AgentEngine {
             }
             UiCommand::ReprobeSkills => {
                 let cli_report = probe_all_clis();
-                let (avail, _) = probe_skills_availability(&self.manifests, &cli_report, false);
+                let (avail, _) = probe_skills_availability(
+                    &self.manifests,
+                    &cli_report,
+                    self.active_supports_vision,
+                );
                 self.availability = avail;
                 let statuses = self.build_skill_statuses();
                 let _ = self
@@ -496,6 +545,68 @@ impl AgentEngine {
                     .send(EngineEvent::SkillStatusesUpdated(statuses))
                     .await;
                 self.emit_toast("INFO", "CLI dependency probe updated").await;
+            }
+            UiCommand::RepairMissingClis => {
+                let skills_to_fix: Vec<String> = self
+                    .manifests
+                    .iter()
+                    .filter(|m| {
+                        !m.requires_vision && !self.availability.get(&m.id).copied().unwrap_or(true)
+                    })
+                    .map(|m| m.id.clone())
+                    .collect();
+
+                if skills_to_fix.is_empty() {
+                    self.emit_toast("INFO", "Semua CLI skill sudah terpasang.")
+                        .await;
+                } else {
+                    let tx = self.event_tx.clone();
+                    let results = Box::pin(repair_missing_clis(&skills_to_fix, move |line| {
+                        let _ = tx.try_send(EngineEvent::LogAppended(StructuredLogEntry {
+                            timestamp: now_unix_secs().to_string(),
+                            level: "INFO".to_string(),
+                            tag: "CLI_REPAIR".to_string(),
+                            message: line,
+                        }));
+                    }))
+                    .await;
+
+                    let cli_report = probe_all_clis();
+                    let (avail, _) = probe_skills_availability(
+                        &self.manifests,
+                        &cli_report,
+                        self.active_supports_vision,
+                    );
+                    self.availability = avail;
+                    let statuses = self.build_skill_statuses();
+                    let _ = self
+                        .event_tx
+                        .send(EngineEvent::SkillStatusesUpdated(statuses))
+                        .await;
+
+                    let ok_count = results.iter().filter(|r| r.ok).count();
+                    let fail_notes: Vec<String> = results
+                        .iter()
+                        .filter(|r| !r.ok)
+                        .map(|r| format!("{}: {}", r.skill_id, r.detail))
+                        .collect();
+                    let summary = if fail_notes.is_empty() {
+                        format!("Berhasil memasang {ok_count} CLI skill.")
+                    } else {
+                        format!(
+                            "Terpasang: {ok_count}/{}. Catatan: {}",
+                            results.len(),
+                            fail_notes.join(" | ")
+                        )
+                    };
+                    self.emit_log("INFO", "CLI_REPAIR", &summary).await;
+                    let level = if ok_count > 0 && fail_notes.is_empty() {
+                        "INFO"
+                    } else {
+                        "WARN"
+                    };
+                    self.emit_toast(level, &summary).await;
+                }
             }
             UiCommand::RefreshModels { custom_endpoint } => {
                 self.refresh_models_and_emit(custom_endpoint.as_deref()).await;

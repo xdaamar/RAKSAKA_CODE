@@ -52,9 +52,37 @@ pub struct SkillAvailabilityInfo {
     pub missing_clis: Vec<String>,
 }
 
-/// Probe Windows `PATH` for `agent-browser`, `xh`, `sg`/`ast-grep`, `semgrep`, `ctx7`, `duckdb`, `git`.
+/// Returns `%LOCALAPPDATA%\RaksakaCode\bin` where Raksaka installs managed CLI tools.
+pub fn raksaka_bin_dir() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .map(|p| p.join("RaksakaCode").join("bin"))
+}
+
+/// Probe both `raksaka_bin_dir()` and Windows `PATH` for a binary name (e.g. `duckdb`, `git`, `npm`).
+pub fn probe_binary(bin: &str) -> Option<PathBuf> {
+    probe_binary_with_extra_dir(bin, raksaka_bin_dir().as_deref())
+}
+
+pub fn probe_binary_with_extra_dir(bin: &str, extra_dir: Option<&Path>) -> Option<PathBuf> {
+    let exts = windows_pathext_list();
+    if let Some(dir) = extra_dir {
+        if let Some(found) = check_dir_for_bin(dir, bin, &exts) {
+            return Some(found);
+        }
+    }
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        if let Some(found) = check_dir_for_bin(&dir, bin, &exts) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// Probe `raksaka_bin_dir()` and Windows `PATH` for `agent-browser`, `xh`, `sg`/`ast-grep`, `semgrep`, `ctx7`, `duckdb`, `git`.
 pub fn probe_all_clis() -> CliProbeReport {
-    probe_with_finder(find_in_windows_path)
+    probe_with_finder(probe_binary)
 }
 
 pub fn probe_with_finder<F>(finder: F) -> CliProbeReport
@@ -108,22 +136,14 @@ pub fn probe_skills_availability(
     (avail_map, details)
 }
 
-fn find_in_windows_path(bin: &str) -> Option<PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
+fn windows_pathext_list() -> Vec<String> {
     let pathext_var = std::env::var("PATHEXT")
         .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
-    let exts: Vec<String> = pathext_var
+    pathext_var
         .split(';')
         .filter(|s| !s.is_empty())
         .map(|s| s.to_ascii_lowercase())
-        .collect();
-
-    for dir in std::env::split_paths(&path_var) {
-        if let Some(found) = check_dir_for_bin(&dir, bin, &exts) {
-            return Some(found);
-        }
-    }
-    None
+        .collect()
 }
 
 fn check_dir_for_bin(dir: &Path, bin: &str, exts: &[String]) -> Option<PathBuf> {
@@ -178,5 +198,20 @@ mod tests {
         assert!(report.is_cli_available("sg"));
         assert!(report.is_cli_available("ast-grep"));
         assert!(!report.is_cli_available("semgrep"));
+    }
+
+    #[test]
+    fn raksaka_bin_dir_and_probe_binary_detect_local_installs() {
+        if std::env::var_os("LOCALAPPDATA").is_some() {
+            let dir = raksaka_bin_dir().unwrap();
+            assert!(dir.ends_with(Path::new("RaksakaCode").join("bin")));
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let fake_exe = tmp.path().join("duckdb.exe");
+        std::fs::write(&fake_exe, b"MZ").unwrap();
+
+        let found = probe_binary_with_extra_dir("duckdb", Some(tmp.path()));
+        assert_eq!(found, Some(fake_exe));
     }
 }

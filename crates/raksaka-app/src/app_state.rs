@@ -213,6 +213,7 @@ pub enum HitAction {
     ApproveTool { call_id: String, approved: bool },
     ToggleSkill(String),
     ReprobeSkills,
+    RepairMissingClis,
     ToggleModelPicker,
     RefreshModels,
     SelectModel(usize),

@@ -1,6 +1,7 @@
 //! Brain baker, Micro-SKILL.md parser, hybrid deterministic + BM25 router, and CLI probe.
 
 pub mod baker;
+pub mod cli_installer;
 pub mod cli_probe;
 pub mod manifest;
 pub mod router;
@@ -11,8 +12,10 @@ pub use baker::{
     CalibrationConfig, CalibrationReport, SmokeCheckResult, DEFAULT_BAKED_MODEL,
     DEFAULT_BASE_MODEL,
 };
+pub use cli_installer::{repair_missing_clis, CliRepairResult};
 pub use cli_probe::{
-    probe_all_clis, probe_skills_availability, CliProbeReport, CliToolStatus, SkillAvailabilityInfo,
+    probe_all_clis, probe_binary, probe_skills_availability, raksaka_bin_dir, CliProbeReport,
+    CliToolStatus, SkillAvailabilityInfo,
 };
 pub use manifest::{
     estimate_tokens, load_embedded_default_skills, load_skills_from_dir, parse_skill_md,
