@@ -57,7 +57,7 @@ jobs:
             choco install innosetup -y --no-progress
           }
 
-      - name: Package Portable ZIP, Setup EXE, and SHA256SUMS
+      - name: Package Setup EXE and SHA256SUMS
         shell: pwsh
         run: |
           $ver = "${{ steps.meta.outputs.version }}"
@@ -72,6 +72,5 @@ jobs:
         with:
           files: |
             dist/RaksakaCode-Setup-${{ steps.meta.outputs.version }}-x64.exe
-            dist/RaksakaCode-Portable-${{ steps.meta.outputs.version }}-x64.zip
             dist/SHA256SUMS.txt
           generate_release_notes: true

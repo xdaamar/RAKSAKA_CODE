@@ -82,12 +82,11 @@ Each skill in `skills/<id>/SKILL.md` (and embedded inside `raksaka.exe`) follows
 
 ### 1. Download Raksaka Code (Windows 10/11 x64)
 
-Download the latest release from **[GitHub Releases](https://github.com/xdaamar/RAKSAKA_CODE/releases)**:
+Download the latest Windows installer from **[GitHub Releases](https://github.com/xdaamar/RAKSAKA_CODE/releases)**:
 
-- **Installer (Recommended):** `RaksakaCode-Setup-1.0.0-x64.exe` (per-user `%LOCALAPPDATA%\Programs\RaksakaCode`, no admin/UAC prompt, Start Menu + Desktop shortcut)
-- **Portable ZIP:** `RaksakaCode-Portable-1.0.0-x64.zip` (extract `raksaka.exe` anywhere — zero VC++ Redistributable or external folder dependencies)
+- **Windows Setup Installer:** `RaksakaCode-Setup-1.0.0-x64.exe` (per-user `%LOCALAPPDATA%\Programs\RaksakaCode`, zero admin/UAC prompt, Start Menu + Desktop shortcut, zero VC++ Redistributable required)
 
-Verify checksums against `SHA256SUMS.txt` attached to each release.
+Verify checksum against `SHA256SUMS.txt` attached to each release.
 
 ### 2. Prepare Ollama (16 GB RAM Recommended Profile)
 
@@ -125,7 +124,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 # Build standalone portable binary (zero external DLL/folder deps)
 cargo build --release -p raksaka-app
 
-# Package Portable ZIP, Inno Setup EXE (if iscc is installed), and SHA256SUMS.txt
+# Package Windows Setup EXE (Inno Setup 6) and SHA256SUMS.txt
 .\scripts\build_release.ps1 -Version 1.0.0
 ```
 
@@ -144,7 +143,7 @@ RAKSAKA_CODE/
 ├── assets/                     # Transparent crab logo, banner, app icon, verified seals
 ├── installer/raksaka_setup.iss # Inno Setup 6 per-user Windows installer script
 ├── rules/builtin_core.md       # Baked Global Constitution (Index-0 KV-cached)
-├── scripts/build_release.ps1   # Portable ZIP + Setup EXE + SHA256SUMS packager
+├── scripts/build_release.ps1   # Windows Setup EXE + SHA256SUMS packager
 ├── skills/<id>/SKILL.md        # 9 MECE Micro-Skills (embedded into binary at compile time)
 └── crates/
     ├── raksaka-app/            # Native Win32 GUI binary (#![windows_subsystem = "windows"])

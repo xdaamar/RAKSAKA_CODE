@@ -33,25 +33,6 @@ try {
         New-Item -ItemType Directory -Path $DistDir | Out-Null
     }
 
-    $PortableStage = Join-Path $DistDir "_portable_stage"
-    if (Test-Path $PortableStage) {
-        Remove-Item -Recurse -Force $PortableStage
-    }
-    New-Item -ItemType Directory -Path $PortableStage | Out-Null
-
-    Copy-Item $ExePath (Join-Path $PortableStage "raksaka.exe") -Force
-    Copy-Item (Join-Path $RepoRoot "README.md") (Join-Path $PortableStage "README.md") -Force
-    Copy-Item (Join-Path $RepoRoot "LICENSE") (Join-Path $PortableStage "LICENSE") -Force
-
-    $PortableZip = Join-Path $DistDir "RaksakaCode-Portable-$Version-x64.zip"
-    if (Test-Path $PortableZip) {
-        Remove-Item -Force $PortableZip
-    }
-
-    Write-Host "==> Creating portable archive: $PortableZip" -ForegroundColor Cyan
-    Compress-Archive -Path (Join-Path $PortableStage "*") -DestinationPath $PortableZip -CompressionLevel Optimal
-    Remove-Item -Recurse -Force $PortableStage
-
     $IsccCandidates = @()
     $CmdIscc = Get-Command iscc -ErrorAction SilentlyContinue
     if ($CmdIscc) {
@@ -68,28 +49,27 @@ try {
     }
 
     $IsccPath = $IsccCandidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
-    if ($IsccPath) {
-        Write-Host "==> Building Windows installer with Inno Setup: $IsccPath" -ForegroundColor Cyan
-        $IssPath = Join-Path $RepoRoot "installer\raksaka_setup.iss"
-        & $IsccPath "/DAppVersion=$Version" $IssPath
-        if ($LASTEXITCODE -ne 0) {
-            throw "ISCC failed with exit code $LASTEXITCODE"
-        }
-    } else {
-        Write-Warning "Inno Setup 6 (iscc.exe) not found. Skipping setup .exe compilation."
+    if (-not $IsccPath) {
+        throw "Inno Setup 6 (ISCC.exe) not found. Install JRSoftware.InnoSetup (e.g. winget install --id JRSoftware.InnoSetup) and retry."
+    }
+
+    Write-Host "==> Building Windows installer with Inno Setup: $IsccPath" -ForegroundColor Cyan
+    $IssPath = Join-Path $RepoRoot "installer\raksaka_setup.iss"
+    & $IsccPath "/DAppVersion=$Version" $IssPath
+    if ($LASTEXITCODE -ne 0) {
+        throw "ISCC failed with exit code $LASTEXITCODE"
+    }
+
+    $SetupExeName = "RaksakaCode-Setup-$Version-x64.exe"
+    $SetupExePath = Join-Path $DistDir $SetupExeName
+    if (-not (Test-Path $SetupExePath)) {
+        throw "Expected installer was not created at $SetupExePath"
     }
 
     Write-Host "==> Generating dist\SHA256SUMS.txt..." -ForegroundColor Cyan
     $ChecksumsPath = Join-Path $DistDir "SHA256SUMS.txt"
-    $Artifacts = Get-ChildItem -Path $DistDir -File | Where-Object {
-        $_.Name -ne "SHA256SUMS.txt" -and ($_.Extension -eq ".zip" -or $_.Extension -eq ".exe")
-    } | Sort-Object Name
-
-    $Lines = @()
-    foreach ($Artifact in $Artifacts) {
-        $Hash = (Get-FileHash -Path $Artifact.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-        $Lines += "$Hash  $($Artifact.Name)"
-    }
+    $Hash = (Get-FileHash -Path $SetupExePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $Lines = @("$Hash  $SetupExeName")
     Set-Content -Path $ChecksumsPath -Value $Lines -Encoding ASCII
 
     Write-Host "==> Release artifacts ready in ${DistDir}:" -ForegroundColor Green
