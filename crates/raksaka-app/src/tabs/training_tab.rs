@@ -297,62 +297,110 @@ pub fn draw_training_tab(
             right: adv_rect.right - 10,
             bottom: py + prow_h - 2,
         };
-        draw_card(hdc, &prow, theme.brush_bg, theme.brush_border);
 
-        let kill_lbl = "Paksa Tutup";
-        let kill_w = measure_button_width(hdc, theme.font_ui_small, kill_lbl, 8);
-        let safe_lbl = "Tutup Aman";
-        let safe_w = measure_button_width(hdc, theme.font_ui_small, safe_lbl, 8);
+        if proc_item.is_pinned_llm {
+            draw_card(hdc, &prow, theme.brush_bg, theme.brush_blue);
+            let badge_lbl = "📌 Proses LLM (Dilindungi)";
+            let badge_w = measure_button_width(hdc, theme.font_ui_small, badge_lbl, 8);
 
-        draw_text_line_flags(
-            hdc,
-            &RECT {
-                left: prow.left + 8,
-                top: prow.top,
-                right: prow.right - safe_w - kill_w - 20,
-                bottom: prow.bottom,
-            },
-            &format!("{} (PID {}) — {} MB", proc_item.name, proc_item.pid, proc_item.rss_mb),
-            theme.font_code,
-            colors::TEXT_PRIMARY,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
-        );
+            draw_text_line_flags(
+                hdc,
+                &RECT {
+                    left: prow.left + 8,
+                    top: prow.top,
+                    right: prow.right - badge_w - 14,
+                    bottom: prow.bottom,
+                },
+                &format!(
+                    "📌 {} (PID {}) — {} MB",
+                    proc_item.name, proc_item.pid, proc_item.rss_mb
+                ),
+                theme.font_code,
+                colors::INLINE_CODE,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+            );
 
-        draw_button(
-            hdc,
-            RECT {
-                left: prow.right - kill_w - safe_w - 12,
-                top: prow.top + 2,
-                right: prow.right - kill_w - 12,
-                bottom: prow.bottom - 2,
-            },
-            safe_lbl,
-            theme.brush_card,
-            theme.brush_border,
-            colors::ACCENT_GREEN,
-            theme,
-            HitAction::CloseProcessSafe(proc_item.pid),
-            hits,
-        );
-        draw_button(
-            hdc,
-            RECT {
-                left: prow.right - kill_w - 6,
+            let badge_rect = RECT {
+                left: prow.right - badge_w - 6,
                 top: prow.top + 2,
                 right: prow.right - 6,
                 bottom: prow.bottom - 2,
-            },
-            kill_lbl,
-            theme.brush_card,
-            theme.brush_red,
-            colors::ACCENT_RED,
-            theme,
-            HitAction::ForceKillProcess {
-                pid: proc_item.pid,
-                name: proc_item.name.clone(),
-            },
-            hits,
-        );
+            };
+            draw_card(hdc, &badge_rect, theme.brush_card, theme.brush_blue);
+            draw_text_line_flags(
+                hdc,
+                &RECT {
+                    left: badge_rect.left + 8,
+                    top: badge_rect.top,
+                    right: badge_rect.right - 6,
+                    bottom: badge_rect.bottom,
+                },
+                badge_lbl,
+                theme.font_ui_small,
+                colors::ACCENT_BLUE,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+            );
+        } else {
+            draw_card(hdc, &prow, theme.brush_bg, theme.brush_border);
+
+            let kill_lbl = "Paksa Tutup";
+            let kill_w = measure_button_width(hdc, theme.font_ui_small, kill_lbl, 8);
+            let safe_lbl = "Tutup Aman";
+            let safe_w = measure_button_width(hdc, theme.font_ui_small, safe_lbl, 8);
+
+            draw_text_line_flags(
+                hdc,
+                &RECT {
+                    left: prow.left + 8,
+                    top: prow.top,
+                    right: prow.right - safe_w - kill_w - 20,
+                    bottom: prow.bottom,
+                },
+                &format!(
+                    "{} (PID {}) — {} MB",
+                    proc_item.name, proc_item.pid, proc_item.rss_mb
+                ),
+                theme.font_code,
+                colors::TEXT_PRIMARY,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+            );
+
+            draw_button(
+                hdc,
+                RECT {
+                    left: prow.right - kill_w - safe_w - 12,
+                    top: prow.top + 2,
+                    right: prow.right - kill_w - 12,
+                    bottom: prow.bottom - 2,
+                },
+                safe_lbl,
+                theme.brush_card,
+                theme.brush_border,
+                colors::ACCENT_GREEN,
+                theme,
+                HitAction::CloseProcessSafe(proc_item.pid),
+                hits,
+            );
+            draw_button(
+                hdc,
+                RECT {
+                    left: prow.right - kill_w - 6,
+                    top: prow.top + 2,
+                    right: prow.right - 6,
+                    bottom: prow.bottom - 2,
+                },
+                kill_lbl,
+                theme.brush_card,
+                theme.brush_red,
+                colors::ACCENT_RED,
+                theme,
+                HitAction::ForceKillProcess {
+                    pid: proc_item.pid,
+                    name: proc_item.name.clone(),
+                },
+                hits,
+            );
+        }
 
         py += prow_h;
     }

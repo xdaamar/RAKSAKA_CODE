@@ -444,11 +444,13 @@ impl AgentEngine {
                 pid: p.pid,
                 name: p.name,
                 rss_mb: p.rss_mb,
+                is_pinned_llm: p.is_pinned_llm,
             })
             .collect();
 
+        let heaviest_user = processes.iter().find(|p| !p.is_pinned_llm);
         let recommendation = if self.last_ram_avail_mb < 1843 {
-            if let Some(top) = processes.first() {
+            if let Some(top) = heaviest_user {
                 format!(
                     "RAM avail {} MB (<1.8 GB). Pertimbangkan tutup '{}' ({} MB) sebelum menjalankan model.",
                     self.last_ram_avail_mb, top.name, top.rss_mb
@@ -459,13 +461,16 @@ impl AgentEngine {
                     self.last_ram_avail_mb
                 )
             }
-        } else if let Some(top) = processes.first() {
+        } else if let Some(top) = heaviest_user {
             format!(
                 "RAM aman ({} MB bebas). Aplikasi terberat: {} ({} MB).",
                 self.last_ram_avail_mb, top.name, top.rss_mb
             )
         } else {
-            format!("RAM aman ({} MB bebas). Tidak ada aplikasi berat terdeteksi.", self.last_ram_avail_mb)
+            format!(
+                "RAM aman ({} MB bebas). Tidak ada aplikasi berat terdeteksi.",
+                self.last_ram_avail_mb
+            )
         };
 
         let _ = self

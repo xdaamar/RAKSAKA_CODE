@@ -80,6 +80,7 @@ pub struct HeavyProcessEntry {
     pub pid: u32,
     pub name: String,
     pub rss_mb: u64,
+    pub is_pinned_llm: bool,
 }
 
 #[derive(Debug, Clone)]

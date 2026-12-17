@@ -42,8 +42,25 @@ const PROTECTED_PROCESSES: &[&str] = &[
     "msmpeng.exe",
     "securityhealthservice.exe",
     "audiodg.exe",
+    "startmenuexperiencehost.exe",
+    "shellexperiencehost.exe",
+    "searchhost.exe",
+    "textinputhost.exe",
+    "runtimebroker.exe",
+    "applicationframehost.exe",
     "ollama.exe",
     "ollama_llama_server.exe",
+    "raksaka.exe",
+];
+
+const LLM_ENGINE_PROCESSES: &[&str] = &[
+    "ollama.exe",
+    "ollama_llama_server.exe",
+    "ollama app.exe",
+    "llama-server.exe",
+    "llama-cli.exe",
+    "lm studio.exe",
+    "lm-studio.exe",
     "raksaka.exe",
 ];
 
@@ -52,28 +69,48 @@ pub struct HeavyProcessInfo {
     pub pid: u32,
     pub name: String,
     pub rss_mb: u64,
+    pub is_pinned_llm: bool,
 }
 
-/// Returns true if `name` is a critical Windows OS, security, Ollama, or Raksaka process
+/// Returns true if `name` is a critical Windows OS, shell host, security, Ollama, or Raksaka process
 /// that must never be advised for closure or terminated.
 pub fn is_protected_process_name(name: &str) -> bool {
     let lower = name.trim().to_ascii_lowercase();
     PROTECTED_PROCESSES.contains(&lower.as_str())
 }
 
-/// Filters out protected processes & processes `< 80 MB`, sorts descending by `rss_mb`,
-/// and truncates to `limit`.
+/// Returns true if `name` is a local LLM engine or Raksaka host process that should be
+/// pinned at the top of the process advisor and protected from termination.
+pub fn is_llm_engine_process(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    LLM_ENGINE_PROCESSES.contains(&lower.as_str())
+}
+
+/// Pins running LLM engine processes at the top (sorted descending by RSS), followed by
+/// heavy non-protected user processes (`>= 80 MB`, sorted descending by RSS), truncated to `limit`.
 pub fn sort_and_limit_processes(
     processes: Vec<HeavyProcessInfo>,
     limit: usize,
 ) -> Vec<HeavyProcessInfo> {
-    let mut filtered: Vec<HeavyProcessInfo> = processes
-        .into_iter()
-        .filter(|p| p.rss_mb >= HEAVY_PROCESS_MIN_RSS_MB && !is_protected_process_name(&p.name))
-        .collect();
-    filtered.sort_by(|a, b| b.rss_mb.cmp(&a.rss_mb).then_with(|| a.pid.cmp(&b.pid)));
-    filtered.truncate(limit);
-    filtered
+    let mut pinned = Vec::new();
+    let mut user_heavy = Vec::new();
+
+    for mut p in processes {
+        if is_llm_engine_process(&p.name) {
+            p.is_pinned_llm = true;
+            pinned.push(p);
+        } else if !is_protected_process_name(&p.name) && p.rss_mb >= HEAVY_PROCESS_MIN_RSS_MB {
+            p.is_pinned_llm = false;
+            user_heavy.push(p);
+        }
+    }
+
+    pinned.sort_by(|a, b| b.rss_mb.cmp(&a.rss_mb).then_with(|| a.pid.cmp(&b.pid)));
+    user_heavy.sort_by(|a, b| b.rss_mb.cmp(&a.rss_mb).then_with(|| a.pid.cmp(&b.pid)));
+
+    pinned.extend(user_heavy);
+    pinned.truncate(limit);
+    pinned
 }
 
 /// Scans running Windows processes and returns up to `limit` heavy user applications (`>= 80 MB`),
@@ -113,7 +150,8 @@ fn scan_heavy_user_processes_windows(limit: usize) -> Vec<HeavyProcessInfo> {
                     .unwrap_or(entry.szExeFile.len());
                 let exe_name = String::from_utf16_lossy(&entry.szExeFile[..name_len]);
 
-                if !is_protected_process_name(&exe_name) {
+                let is_llm = is_llm_engine_process(&exe_name);
+                if is_llm || !is_protected_process_name(&exe_name) {
                     if let Ok(handle) = unsafe {
                         OpenProcess(
                             PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ,
@@ -135,11 +173,12 @@ fn scan_heavy_user_processes_windows(limit: usize) -> Vec<HeavyProcessInfo> {
                         .is_ok()
                         {
                             let rss_mb = (pmc.WorkingSetSize as u64) / (1024 * 1024);
-                            if rss_mb >= HEAVY_PROCESS_MIN_RSS_MB {
+                            if is_llm || rss_mb >= HEAVY_PROCESS_MIN_RSS_MB {
                                 found.push(HeavyProcessInfo {
                                     pid,
                                     name: exe_name,
                                     rss_mb,
+                                    is_pinned_llm: is_llm,
                                 });
                             }
                         }
@@ -196,8 +235,8 @@ fn check_pid_safe_to_close(pid: u32) -> Result<(), String> {
         return Err("Refused: cannot close raksaka.exe itself".into());
     }
     if let Some(name) = lookup_process_name_by_pid(pid) {
-        if is_protected_process_name(&name) {
-            return Err(format!("Refused: '{name}' is a protected critical process"));
+        if is_protected_process_name(&name) || is_llm_engine_process(&name) {
+            return Err(format!("Refused: '{name}' is a protected process"));
         }
     }
     Ok(())

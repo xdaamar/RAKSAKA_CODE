@@ -9,8 +9,9 @@ pub mod win_memory;
 pub use hysteresis::{HealthLevel, HysteresisEngine, HysteresisInput};
 pub use orphan_reaper::{reap_agent_browser, reap_agent_browser_with_bin, ReapResult};
 pub use process_advisor::{
-    close_process_gracefully, force_terminate_process, is_protected_process_name,
-    scan_heavy_user_processes, sort_and_limit_processes, HeavyProcessInfo,
+    close_process_gracefully, force_terminate_process, is_llm_engine_process,
+    is_protected_process_name, scan_heavy_user_processes, sort_and_limit_processes,
+    HeavyProcessInfo,
 };
 pub use thermal::{
     evaluate_load_clock_proxy, parse_lhm_cpu_temp_from_json, tenths_kelvin_to_celsius, TempSource,
@@ -132,12 +133,21 @@ mod tests {
     }
 
     #[test]
-    fn process_advisor_protects_critical_processes_and_sorts_descending() {
+    fn process_advisor_protects_critical_processes_and_pins_llm_engines() {
         assert!(is_protected_process_name("svchost.exe"));
         assert!(is_protected_process_name("LSASS.EXE"));
+        assert!(is_protected_process_name("StartMenuExperienceHost.exe"));
+        assert!(is_protected_process_name("SearchHost.exe"));
+        assert!(is_protected_process_name("RuntimeBroker.exe"));
         assert!(is_protected_process_name("ollama_llama_server.exe"));
         assert!(is_protected_process_name("raksaka.exe"));
         assert!(!is_protected_process_name("chrome.exe"));
+
+        assert!(is_llm_engine_process("ollama.exe"));
+        assert!(is_llm_engine_process("LM Studio.exe"));
+        assert!(is_llm_engine_process("llama-server.exe"));
+        assert!(is_llm_engine_process("raksaka.exe"));
+        assert!(!is_llm_engine_process("chrome.exe"));
 
         // Refuses kernel/self PIDs
         assert!(close_process_gracefully(0).is_err());
@@ -149,32 +159,57 @@ mod tests {
                 pid: 100,
                 name: "svchost.exe".into(),
                 rss_mb: 900,
+                is_pinned_llm: false,
             },
             HeavyProcessInfo {
                 pid: 101,
-                name: "tiny.exe".into(),
-                rss_mb: 45,
+                name: "SearchHost.exe".into(),
+                rss_mb: 250,
+                is_pinned_llm: false,
             },
             HeavyProcessInfo {
                 pid: 102,
-                name: "chrome.exe".into(),
-                rss_mb: 650,
+                name: "tiny.exe".into(),
+                rss_mb: 45,
+                is_pinned_llm: false,
             },
             HeavyProcessInfo {
                 pid: 103,
-                name: "Code.exe".into(),
-                rss_mb: 1100,
+                name: "chrome.exe".into(),
+                rss_mb: 650,
+                is_pinned_llm: false,
             },
             HeavyProcessInfo {
                 pid: 104,
-                name: "discord.exe".into(),
-                rss_mb: 220,
+                name: "Code.exe".into(),
+                rss_mb: 1100,
+                is_pinned_llm: false,
+            },
+            HeavyProcessInfo {
+                pid: 105,
+                name: "ollama.exe".into(),
+                rss_mb: 42,
+                is_pinned_llm: false,
+            },
+            HeavyProcessInfo {
+                pid: 106,
+                name: "ollama_llama_server.exe".into(),
+                rss_mb: 5800,
+                is_pinned_llm: false,
             },
         ];
 
-        let top2 = sort_and_limit_processes(sample, 2);
-        assert_eq!(top2.len(), 2);
-        assert_eq!(top2[0].name, "Code.exe");
-        assert_eq!(top2[1].name, "chrome.exe");
+        let top4 = sort_and_limit_processes(sample, 4);
+        assert_eq!(top4.len(), 4);
+        // Pinned LLM processes come first sorted descending by RSS
+        assert_eq!(top4[0].name, "ollama_llama_server.exe");
+        assert!(top4[0].is_pinned_llm);
+        assert_eq!(top4[1].name, "ollama.exe");
+        assert!(top4[1].is_pinned_llm);
+        // Heavy user apps follow sorted descending by RSS
+        assert_eq!(top4[2].name, "Code.exe");
+        assert!(!top4[2].is_pinned_llm);
+        assert_eq!(top4[3].name, "chrome.exe");
+        assert!(!top4[3].is_pinned_llm);
     }
 }
