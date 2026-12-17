@@ -517,6 +517,336 @@ impl OllamaClient {
     }
 }
 
+/// Stream `POST <endpoint>/v1/chat/completions` (`stream: true`) for LM Studio / llama.cpp / OpenAI-compatible servers.
+pub async fn chat_stream_openai_compat(
+    endpoint: &str,
+    req: ChatRequest,
+    cancel: CancellationToken,
+) -> Result<mpsc::Receiver<Result<ChatStreamChunk, LlmError>>, LlmError> {
+    let base = endpoint.trim().trim_end_matches('/');
+    if base.is_empty() || (!base.starts_with("http://") && !base.starts_with("https://")) {
+        return Err(LlmError::InvalidUrl(endpoint.to_string()));
+    }
+    let http = reqwest::Client::builder()
+        .use_rustls_tls()
+        .connect_timeout(Duration::from_secs(5))
+        .build()?;
+
+    let url = format!("{}/v1/chat/completions", base);
+    let body = build_openai_chat_payload(&req, true);
+
+    let resp = tokio::select! {
+        _ = cancel.cancelled() => return Err(LlmError::Cancelled),
+        res = http.post(&url).json(&body).send() => res?,
+    };
+
+    let status = resp.status();
+    if !status.is_success() {
+        let err_body = resp.text().await.unwrap_or_default();
+        return Err(LlmError::ApiStatus {
+            status: status.as_u16(),
+            body: err_body,
+        });
+    }
+
+    let (tx, rx) = mpsc::channel(64);
+    let mut byte_stream = resp.bytes_stream();
+
+    tokio::spawn(async move {
+        let mut line_buf = String::new();
+        let mut splitter = ThinkTagSplitter::new();
+        let mut pending_tools: Vec<(String, String)> = Vec::new();
+
+        loop {
+            let next_item = tokio::select! {
+                _ = cancel.cancelled() => {
+                    let _ = tx.send(Err(LlmError::Cancelled)).await;
+                    return;
+                }
+                item = byte_stream.next() => item,
+            };
+
+            match next_item {
+                Some(Ok(bytes)) => {
+                    let chunk_str = String::from_utf8_lossy(&bytes);
+                    line_buf.push_str(&chunk_str);
+
+                    while let Some(nl_pos) = line_buf.find('\n') {
+                        let raw_line = line_buf[..nl_pos].trim().to_string();
+                        line_buf.drain(..=nl_pos);
+
+                        if let Some(parsed) = parse_openai_sse_line(
+                            &raw_line,
+                            &mut splitter,
+                            &mut pending_tools,
+                        ) {
+                            let is_done = parsed.as_ref().map(|c| c.done).unwrap_or(false);
+                            if tx.send(parsed).await.is_err() {
+                                return;
+                            }
+                            if is_done {
+                                return;
+                            }
+                        }
+                    }
+                }
+                Some(Err(err)) => {
+                    let _ = tx.send(Err(LlmError::Http(err))).await;
+                    return;
+                }
+                None => {
+                    let tail = line_buf.trim().to_string();
+                    if !tail.is_empty() {
+                        if let Some(parsed) =
+                            parse_openai_sse_line(&tail, &mut splitter, &mut pending_tools)
+                        {
+                            let _ = tx.send(parsed).await;
+                        }
+                    }
+                    let (rem_think, rem_vis) = splitter.finish();
+                    let finalized_tools = finalize_pending_openai_tools(&mut pending_tools);
+                    if !rem_think.is_empty() || !rem_vis.is_empty() || !finalized_tools.is_empty() {
+                        let _ = tx
+                            .send(Ok(ChatStreamChunk {
+                                thinking_delta: (!rem_think.is_empty()).then_some(rem_think),
+                                content_delta: (!rem_vis.is_empty()).then_some(rem_vis),
+                                tool_calls: finalized_tools,
+                                done: true,
+                                ..Default::default()
+                            }))
+                            .await;
+                    }
+                    return;
+                }
+            }
+        }
+    });
+
+    Ok(rx)
+}
+
+/// Non-streaming `POST <endpoint>/v1/chat/completions` (`stream: false`) for OpenAI-compatible servers.
+pub async fn chat_once_openai_compat(
+    endpoint: &str,
+    req: ChatRequest,
+    cancel: CancellationToken,
+) -> Result<ChatResponse, LlmError> {
+    let base = endpoint.trim().trim_end_matches('/');
+    if base.is_empty() || (!base.starts_with("http://") && !base.starts_with("https://")) {
+        return Err(LlmError::InvalidUrl(endpoint.to_string()));
+    }
+    let http = reqwest::Client::builder()
+        .use_rustls_tls()
+        .connect_timeout(Duration::from_secs(5))
+        .build()?;
+
+    let url = format!("{}/v1/chat/completions", base);
+    let body = build_openai_chat_payload(&req, false);
+
+    let resp = tokio::select! {
+        _ = cancel.cancelled() => return Err(LlmError::Cancelled),
+        res = http.post(&url).json(&body).send() => res?,
+    };
+
+    let status = resp.status();
+    if !status.is_success() {
+        let err_body = resp.text().await.unwrap_or_default();
+        return Err(LlmError::ApiStatus {
+            status: status.as_u16(),
+            body: err_body,
+        });
+    }
+
+    let val: serde_json::Value = resp.json().await?;
+    let msg_obj = &val["choices"][0]["message"];
+    let content = msg_obj["content"].as_str().unwrap_or("").to_string();
+    let thinking = msg_obj["reasoning_content"]
+        .as_str()
+        .map(ToString::to_string);
+
+    let tool_calls = msg_obj["tool_calls"].as_array().map(|arr| {
+        arr.iter()
+            .filter_map(|tc| {
+                let name = tc["function"]["name"].as_str()?.to_string();
+                let args_val = match &tc["function"]["arguments"] {
+                    serde_json::Value::String(s) => {
+                        serde_json::from_str(s).unwrap_or(serde_json::Value::String(s.clone()))
+                    }
+                    other => other.clone(),
+                };
+                Some(OllamaToolCall {
+                    function: OllamaToolFunction {
+                        name,
+                        arguments: args_val,
+                    },
+                })
+            })
+            .collect()
+    });
+
+    Ok(ChatResponse {
+        model: val["model"].as_str().map(ToString::to_string),
+        message: Some(ChatMessage {
+            role: msg_obj["role"].as_str().unwrap_or("assistant").to_string(),
+            content,
+            images: None,
+            tool_calls,
+            thinking,
+        }),
+        done: true,
+        eval_count: val["usage"]["completion_tokens"].as_u64(),
+        eval_duration: None,
+        prompt_eval_count: val["usage"]["prompt_tokens"].as_u64(),
+    })
+}
+
+fn build_openai_chat_payload(req: &ChatRequest, stream: bool) -> serde_json::Value {
+    let messages: Vec<serde_json::Value> = req
+        .messages
+        .iter()
+        .map(|m| {
+            if let Some(imgs) = &m.images {
+                if !imgs.is_empty() {
+                    let mut parts = vec![serde_json::json!({
+                        "type": "text",
+                        "text": m.content,
+                    })];
+                    for b64 in imgs {
+                        parts.push(serde_json::json!({
+                            "type": "image_url",
+                            "image_url": { "url": format!("data:image/png;base64,{}", b64) }
+                        }));
+                    }
+                    return serde_json::json!({
+                        "role": m.role,
+                        "content": parts,
+                    });
+                }
+            }
+            serde_json::json!({
+                "role": m.role,
+                "content": m.content,
+            })
+        })
+        .collect();
+
+    let mut payload = serde_json::json!({
+        "model": req.model,
+        "messages": messages,
+        "stream": stream,
+    });
+    if let Some(tools) = &req.tools {
+        if !tools.is_empty() {
+            payload["tools"] = serde_json::Value::Array(tools.clone());
+        }
+    }
+    if let Some(opts) = &req.options {
+        if let Some(t) = opts.temperature {
+            payload["temperature"] = serde_json::json!(t);
+        }
+        if let Some(tp) = opts.top_p {
+            payload["top_p"] = serde_json::json!(tp);
+        }
+    }
+    payload
+}
+
+fn parse_openai_sse_line(
+    raw_line: &str,
+    splitter: &mut ThinkTagSplitter,
+    pending_tools: &mut Vec<(String, String)>,
+) -> Option<Result<ChatStreamChunk, LlmError>> {
+    if raw_line.is_empty() || raw_line.starts_with(':') {
+        return None;
+    }
+    let json_str = raw_line
+        .strip_prefix("data:")
+        .map(str::trim)
+        .unwrap_or(raw_line);
+    if json_str.is_empty() {
+        return None;
+    }
+    if json_str == "[DONE]" {
+        let (rem_think, rem_vis) = splitter.finish();
+        let tool_calls = finalize_pending_openai_tools(pending_tools);
+        return Some(Ok(ChatStreamChunk {
+            thinking_delta: (!rem_think.is_empty()).then_some(rem_think),
+            content_delta: (!rem_vis.is_empty()).then_some(rem_vis),
+            tool_calls,
+            done: true,
+            ..Default::default()
+        }));
+    }
+
+    let val: serde_json::Value = match serde_json::from_str(json_str) {
+        Ok(v) => v,
+        Err(err) => return Some(Err(LlmError::Json(err))),
+    };
+
+    let choice = &val["choices"][0];
+    let delta = &choice["delta"];
+    let mut combined_think = String::new();
+    let mut visible_content = String::new();
+
+    if let Some(rc) = delta["reasoning_content"].as_str() {
+        combined_think.push_str(rc);
+    }
+    if let Some(c) = delta["content"].as_str() {
+        let (tag_think, vis) = splitter.push(c);
+        combined_think.push_str(&tag_think);
+        visible_content.push_str(&vis);
+    }
+
+    if let Some(tc_arr) = delta["tool_calls"].as_array() {
+        for tc in tc_arr {
+            let idx = tc["index"].as_u64().unwrap_or(0) as usize;
+            while pending_tools.len() <= idx {
+                pending_tools.push((String::new(), String::new()));
+            }
+            if let Some(name) = tc["function"]["name"].as_str() {
+                pending_tools[idx].0.push_str(name);
+            }
+            if let Some(args) = tc["function"]["arguments"].as_str() {
+                pending_tools[idx].1.push_str(args);
+            }
+        }
+    }
+
+    let finished = choice["finish_reason"].is_string();
+    let tool_calls = if finished {
+        let (rem_think, rem_vis) = splitter.finish();
+        combined_think.push_str(&rem_think);
+        visible_content.push_str(&rem_vis);
+        finalize_pending_openai_tools(pending_tools)
+    } else {
+        Vec::new()
+    };
+
+    Some(Ok(ChatStreamChunk {
+        thinking_delta: (!combined_think.is_empty()).then_some(combined_think),
+        content_delta: (!visible_content.is_empty()).then_some(visible_content),
+        tool_calls,
+        done: finished,
+        eval_count: val["usage"]["completion_tokens"].as_u64(),
+        eval_duration: None,
+    }))
+}
+
+fn finalize_pending_openai_tools(pending: &mut Vec<(String, String)>) -> Vec<OllamaToolCall> {
+    let items = std::mem::take(pending);
+    items
+        .into_iter()
+        .filter(|(name, _)| !name.is_empty())
+        .map(|(name, args_str)| {
+            let arguments = serde_json::from_str(&args_str)
+                .unwrap_or(serde_json::Value::String(args_str));
+            OllamaToolCall {
+                function: OllamaToolFunction { name, arguments },
+            }
+        })
+        .collect()
+}
+
 fn parse_stream_line(
     raw_line: &str,
     splitter: &mut ThinkTagSplitter,
@@ -764,5 +1094,42 @@ mod tests {
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0]["type"], "function");
         assert_eq!(tools[0]["function"]["name"], "read_range");
+    }
+
+    #[tokio::test]
+    async fn chat_stream_openai_compat_parses_sse_and_think_tags() {
+        let body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"<think>cek</think>Halo \"},\"finish_reason\":null}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Damar!\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        )
+        .to_string();
+        let url = spawn_mock_server(body).await;
+        let req = ChatRequest {
+            model: "qwen2.5-coder".into(),
+            messages: vec![ChatMessage::user("hi")],
+            stream: true,
+            think: None,
+            tools: None,
+            options: None,
+            keep_alive: None,
+        };
+
+        let mut rx = chat_stream_openai_compat(&url, req, CancellationToken::new())
+            .await
+            .unwrap();
+        let mut thinking = String::new();
+        let mut content = String::new();
+        while let Some(item) = rx.recv().await {
+            let chunk = item.unwrap();
+            if let Some(t) = chunk.thinking_delta {
+                thinking.push_str(&t);
+            }
+            if let Some(c) = chunk.content_delta {
+                content.push_str(&c);
+            }
+        }
+        assert_eq!(thinking, "cek");
+        assert_eq!(content, "Halo Damar!");
     }
 }

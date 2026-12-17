@@ -4,8 +4,8 @@ use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
 use raksaka_llm::{
-    repair_tool_json, ChatMessage, ChatOptions, ChatRequest, CreateModelRequest, LlmError,
-    OllamaClient,
+    chat_once_openai_compat, repair_tool_json, ChatMessage, ChatOptions, ChatRequest,
+    CreateModelRequest, LlmError, LocalProvider, OllamaClient,
 };
 
 pub const DEFAULT_BASE_MODEL: &str = "huihui_ai/qwen3.5-abliterated:9b";
@@ -101,12 +101,46 @@ impl SmokeCheckResult {
 #[derive(Debug, Clone)]
 pub struct CalibrationReport {
     pub model: String,
+    pub rules_sha256: String,
     pub duration_ms: u64,
     pub has_user_name: bool,
     pub has_skill_header: bool,
     pub has_valid_tool_json: bool,
     pub smoke_test_passed: bool,
     pub raw_smoke_response: String,
+}
+
+/// Deterministic SHA-256 hex digest of `(user_name, rules_template)` with zero external crate deps.
+pub fn compute_rules_sha256(user_name: &str, rules_template: &str) -> String {
+    let input = format!("{}\n---\n{}", user_name.trim(), rules_template.trim());
+    sha256_hex(input.as_bytes())
+}
+
+/// Map any base model name to a clean `raksaka-*` calibrated clone slug.
+pub fn calibrated_model_slug(base_model: &str) -> String {
+    let trimmed = base_model.trim();
+    if trimmed.eq_ignore_ascii_case(DEFAULT_BASE_MODEL) {
+        return DEFAULT_BAKED_MODEL.to_string();
+    }
+    let without_org = trimmed.rsplit('/').next().unwrap_or(trimmed);
+    let sanitized: String = without_org
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == ':' || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let clean = sanitized.trim_matches('-');
+    if clean.is_empty() {
+        DEFAULT_BAKED_MODEL.to_string()
+    } else if clean.to_ascii_lowercase().starts_with("raksaka-") {
+        clean.to_string()
+    } else {
+        format!("raksaka-{}", clean)
+    }
 }
 
 pub fn verify_smoke_response(text: &str, expected_user_name: &str) -> SmokeCheckResult {
@@ -230,8 +264,11 @@ pub async fn calibrate_brain(
         });
     }
 
+    let rules_sha256 = compute_rules_sha256(&config.user_name, &config.system_prompt);
+
     Ok(CalibrationReport {
         model: config.target_model.clone(),
+        rules_sha256,
         duration_ms,
         has_user_name: check1.has_user_name,
         has_skill_header: check1.has_skill_header,
@@ -239,6 +276,287 @@ pub async fn calibrate_brain(
         smoke_test_passed,
         raw_smoke_response,
     })
+}
+
+/// 5-stage Calibration / Training Pipeline supporting both Ollama (`POST /api/create`)
+/// and OpenAI-compatible providers (LM Studio / llama.cpp profile calibration).
+pub async fn run_training_pipeline<F>(
+    provider: LocalProvider,
+    endpoint: &str,
+    config: &CalibrationConfig,
+    usable_ram_mb: u64,
+    mut on_progress: F,
+    cancel: CancellationToken,
+) -> Result<CalibrationReport, BakerError>
+where
+    F: FnMut(u8, &str, String) + Send,
+{
+    let started = Instant::now();
+
+    // Stage 1: 15% Hardware Check
+    on_progress(
+        15,
+        "Hardware Check",
+        format!(
+            "Memeriksa kesiapan provider {} ({}) & RAM usable {} MB...",
+            provider.display_name(),
+            endpoint,
+            usable_ram_mb
+        ),
+    );
+    if cancel.is_cancelled() {
+        return Err(BakerError::Llm(LlmError::Cancelled));
+    }
+
+    // Stage 2: 35% Compile Rules
+    let rendered_system = config.rendered_system_prompt();
+    let rules_sha256 = compute_rules_sha256(&config.user_name, &config.system_prompt);
+    on_progress(
+        35,
+        "Compile Rules",
+        format!(
+            "Menyusun Global Constitution untuk '{}' (SHA-256: {}...)",
+            config.user_name,
+            &rules_sha256[..12]
+        ),
+    );
+
+    // Stage 3: 65% Bake / Profile
+    let active_model_id = if provider == LocalProvider::Ollama {
+        let client = OllamaClient::new(endpoint)?;
+        on_progress(
+            65,
+            "Bake/Profile",
+            format!(
+                "Baking model '{}' dari '{}' via POST /api/create (num_ctx={})...",
+                config.target_model, config.base_model, config.num_ctx
+            ),
+        );
+        let parameters = serde_json::json!({
+            "num_ctx": config.num_ctx,
+            "temperature": config.temperature,
+            "top_p": config.top_p,
+            "repeat_penalty": config.repeat_penalty,
+        });
+        client
+            .create_model(CreateModelRequest {
+                model: config.target_model.clone(),
+                from: config.base_model.clone(),
+                system: Some(rendered_system.clone()),
+                parameters: Some(parameters),
+                stream: false,
+            })
+            .await
+            .map_err(|err| map_calibration_llm_error(err, &config.base_model))?;
+        config.target_model.clone()
+    } else {
+        on_progress(
+            65,
+            "Bake/Profile",
+            format!(
+                "Menyiapkan profil system prompt '{}' untuk {} ({})...",
+                config.base_model,
+                provider.display_name(),
+                endpoint
+            ),
+        );
+        config.base_model.clone()
+    };
+
+    // Stage 4: 85% 3-Point Smoke Test
+    on_progress(
+        85,
+        "3-Point Smoke Test",
+        "Menguji sapaan personal, header SKILL YANG DIPAKAI:, dan format JSON tool call..."
+            .to_string(),
+    );
+
+    let mut smoke_messages = Vec::new();
+    let mut tool_messages = Vec::new();
+    if provider != LocalProvider::Ollama {
+        smoke_messages.push(ChatMessage::system(rendered_system.clone()));
+        tool_messages.push(ChatMessage::system(rendered_system));
+    }
+    smoke_messages.push(ChatMessage::user(
+        "Tes kalibrasi singkat, sapa aku dan laporkan status skill.",
+    ));
+    tool_messages.push(ChatMessage::user(
+        "Keluarkan JSON tool call valid saja tanpa teks lain: {\"tool\": \"read_range\", \"path\": \"Cargo.toml\"}",
+    ));
+
+    let smoke_req = ChatRequest {
+        model: active_model_id.clone(),
+        messages: smoke_messages,
+        stream: false,
+        think: Some(false),
+        tools: None,
+        options: Some(ChatOptions {
+            num_ctx: Some(config.num_ctx),
+            temperature: Some(config.temperature),
+            top_p: Some(config.top_p),
+            repeat_penalty: Some(config.repeat_penalty),
+        }),
+        keep_alive: None,
+    };
+
+    let tool_req = ChatRequest {
+        model: active_model_id.clone(),
+        messages: tool_messages,
+        stream: false,
+        think: Some(false),
+        tools: None,
+        options: Some(ChatOptions {
+            num_ctx: Some(config.num_ctx),
+            temperature: Some(0.0),
+            top_p: Some(config.top_p),
+            repeat_penalty: Some(config.repeat_penalty),
+        }),
+        keep_alive: None,
+    };
+
+    let (smoke_resp, tool_resp) = if provider == LocalProvider::Ollama {
+        let client = OllamaClient::new(endpoint)?;
+        let s = client
+            .chat_once(smoke_req, cancel.clone())
+            .await
+            .map_err(|err| map_calibration_llm_error(err, &active_model_id))?;
+        let t = client
+            .chat_once(tool_req, cancel)
+            .await
+            .map_err(|err| map_calibration_llm_error(err, &active_model_id))?;
+        (s, t)
+    } else {
+        let s = chat_once_openai_compat(endpoint, smoke_req, cancel.clone())
+            .await
+            .map_err(|err| map_calibration_llm_error(err, &active_model_id))?;
+        let t = chat_once_openai_compat(endpoint, tool_req, cancel)
+            .await
+            .map_err(|err| map_calibration_llm_error(err, &active_model_id))?;
+        (s, t)
+    };
+
+    let raw_smoke_response = smoke_resp
+        .message
+        .as_ref()
+        .map(|m| m.content.clone())
+        .unwrap_or_default();
+    let check1 = verify_smoke_response(&raw_smoke_response, &config.user_name);
+
+    let tool_msg = tool_resp.message.unwrap_or_default();
+    let tool_calls_present = tool_msg
+        .tool_calls
+        .as_ref()
+        .is_some_and(|calls| !calls.is_empty());
+    let has_valid_tool_json = verify_tool_json_response(&tool_msg.content, tool_calls_present);
+
+    let smoke_test_passed = check1.passed() && has_valid_tool_json;
+    let duration_ms = started.elapsed().as_millis() as u64;
+
+    if !smoke_test_passed {
+        return Err(BakerError::SmokeTestFailed {
+            reason: format!(
+                "user_name({})={}, skill_header={}, valid_tool_json={}",
+                config.user_name, check1.has_user_name, check1.has_skill_header, has_valid_tool_json
+            ),
+        });
+    }
+
+    // Stage 5: 100% Certified
+    on_progress(
+        100,
+        "Certified",
+        format!("Model '{}' terkalibrasi & lulus uji ({} ms).", active_model_id, duration_ms),
+    );
+
+    Ok(CalibrationReport {
+        model: active_model_id,
+        rules_sha256,
+        duration_ms,
+        has_user_name: check1.has_user_name,
+        has_skill_header: check1.has_skill_header,
+        has_valid_tool_json,
+        smoke_test_passed,
+        raw_smoke_response,
+    })
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+
+    let bit_len = (data.len() as u64) * 8;
+    let mut padded = data.to_vec();
+    padded.push(0x80);
+    while (padded.len() % 64) != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+
+    for chunk in padded.as_chunks::<64>().0 {
+        let mut w = [0u32; 64];
+        for (i, word) in chunk.as_chunks::<4>().0.iter().enumerate() {
+            w[i] = u32::from_be_bytes(*word);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+
+    let mut out = String::with_capacity(64);
+    for word in h {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{:08x}", word);
+    }
+    out
 }
 
 fn map_calibration_llm_error(err: LlmError, model_name: &str) -> BakerError {
@@ -355,5 +673,73 @@ mod tests {
         assert!(report.has_user_name);
         assert!(report.has_skill_header);
         assert!(report.has_valid_tool_json);
+        assert_eq!(report.rules_sha256.len(), 64);
+    }
+
+    #[test]
+    fn sha256_and_model_slug_are_deterministic() {
+        assert_eq!(
+            calibrated_model_slug("huihui_ai/qwen3.5-abliterated:9b"),
+            "raksaka-qwen3.5:9b"
+        );
+        assert_eq!(
+            calibrated_model_slug("Qwen/Qwen2.5-Coder:7b"),
+            "raksaka-Qwen2.5-Coder:7b"
+        );
+        let h1 = compute_rules_sha256("Damar", "rules");
+        let h2 = compute_rules_sha256("Budi", "rules");
+        assert_eq!(h1.len(), 64);
+        assert_ne!(h1, h2);
+    }
+
+    #[tokio::test]
+    async fn training_pipeline_reports_5_stages_for_openai_compat() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            for idx in 0..2 {
+                if let Ok((mut sock, _)) = listener.accept().await {
+                    let mut buf = [0u8; 8192];
+                    let _ = sock.read(&mut buf).await;
+                    let content = if idx == 0 {
+                        "SKILL YANG DIPAKAI: Tidak Ada (Direct)\n\nHalo Damar, siap!"
+                    } else {
+                        "{\"tool\": \"read_range\", \"path\": \"Cargo.toml\"}"
+                    };
+                    let body = serde_json::json!({
+                        "model": "qwen2.5-coder",
+                        "choices": [{
+                            "message": { "role": "assistant", "content": content }
+                        }]
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                }
+            }
+        });
+
+        let mut stages = Vec::new();
+        let cfg = CalibrationConfig::default().with_user_name("Damar");
+        let report = run_training_pipeline(
+            LocalProvider::LmStudio,
+            &format!("http://{}", addr),
+            &cfg,
+            14028,
+            |pct, stage, _| stages.push((pct, stage.to_string())),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+        assert!(report.smoke_test_passed);
+        assert_eq!(stages.len(), 5);
+        assert_eq!(stages[0].0, 15);
+        assert_eq!(stages[4].0, 100);
     }
 }

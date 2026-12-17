@@ -6,8 +6,9 @@ pub mod manifest;
 pub mod router;
 
 pub use baker::{
-    calibrate_brain, load_builtin_core_prompt, verify_smoke_response, verify_tool_json_response,
-    BakerError, CalibrationConfig, CalibrationReport, SmokeCheckResult, DEFAULT_BAKED_MODEL,
+    calibrate_brain, calibrated_model_slug, compute_rules_sha256, load_builtin_core_prompt,
+    run_training_pipeline, verify_smoke_response, verify_tool_json_response, BakerError,
+    CalibrationConfig, CalibrationReport, SmokeCheckResult, DEFAULT_BAKED_MODEL,
     DEFAULT_BASE_MODEL,
 };
 pub use cli_probe::{

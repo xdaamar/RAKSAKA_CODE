@@ -2,11 +2,16 @@
 
 pub mod hysteresis;
 pub mod orphan_reaper;
+pub mod process_advisor;
 pub mod thermal;
 pub mod win_memory;
 
 pub use hysteresis::{HealthLevel, HysteresisEngine, HysteresisInput};
 pub use orphan_reaper::{reap_agent_browser, reap_agent_browser_with_bin, ReapResult};
+pub use process_advisor::{
+    close_process_gracefully, force_terminate_process, is_protected_process_name,
+    scan_heavy_user_processes, sort_and_limit_processes, HeavyProcessInfo,
+};
 pub use thermal::{
     evaluate_load_clock_proxy, parse_lhm_cpu_temp_from_json, tenths_kelvin_to_celsius, TempSource,
     ThermalReading, ThermalSensor,
@@ -124,5 +129,52 @@ mod tests {
         let res = reap_agent_browser_with_bin("nonexistent-agent-browser-binary-xyz");
         assert!(!res.command_invoked);
         assert!(res.exited_cleanly);
+    }
+
+    #[test]
+    fn process_advisor_protects_critical_processes_and_sorts_descending() {
+        assert!(is_protected_process_name("svchost.exe"));
+        assert!(is_protected_process_name("LSASS.EXE"));
+        assert!(is_protected_process_name("ollama_llama_server.exe"));
+        assert!(is_protected_process_name("raksaka.exe"));
+        assert!(!is_protected_process_name("chrome.exe"));
+
+        // Refuses kernel/self PIDs
+        assert!(close_process_gracefully(0).is_err());
+        assert!(force_terminate_process(4).is_err());
+        assert!(force_terminate_process(std::process::id()).is_err());
+
+        let sample = vec![
+            HeavyProcessInfo {
+                pid: 100,
+                name: "svchost.exe".into(),
+                rss_mb: 900,
+            },
+            HeavyProcessInfo {
+                pid: 101,
+                name: "tiny.exe".into(),
+                rss_mb: 45,
+            },
+            HeavyProcessInfo {
+                pid: 102,
+                name: "chrome.exe".into(),
+                rss_mb: 650,
+            },
+            HeavyProcessInfo {
+                pid: 103,
+                name: "Code.exe".into(),
+                rss_mb: 1100,
+            },
+            HeavyProcessInfo {
+                pid: 104,
+                name: "discord.exe".into(),
+                rss_mb: 220,
+            },
+        ];
+
+        let top2 = sort_and_limit_processes(sample, 2);
+        assert_eq!(top2.len(), 2);
+        assert_eq!(top2[0].name, "Code.exe");
+        assert_eq!(top2[1].name, "chrome.exe");
     }
 }

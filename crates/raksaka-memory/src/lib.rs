@@ -7,7 +7,7 @@ pub mod skill_learning;
 pub mod undo;
 
 pub use checkpoints::{ExecutedToolRecord, PendingToolCall, SessionCheckpoint};
-pub use db::{now_unix_secs, MemoryError, MemoryStore, Result};
+pub use db::{now_unix_secs, CalibratedModelRecord, MemoryError, MemoryStore, Result};
 pub use episodic::{distill_to_token_budget, estimate_tokens, EpisodicLesson, PruneReport};
 pub use skill_learning::{DocsCacheEntry, SkillCorrection, SkillStats};
 pub use undo::FileUndoSnapshot;
@@ -309,5 +309,55 @@ mod tests {
 
         store.set_onboarding_completed(false).expect("unset_onboarding");
         assert!(!store.is_onboarding_completed().expect("onboarding"));
+    }
+
+    #[test]
+    fn calibrated_models_registry_detects_match_and_staleness() {
+        let store = MemoryStore::open_in_memory().expect("open");
+
+        let rec = CalibratedModelRecord {
+            base_model: "huihui_ai/qwen3.5-abliterated:9b".into(),
+            provider: "ollama".into(),
+            calibrated_model_name: "raksaka-qwen3.5:9b".into(),
+            rules_sha256: "sha_v1".into(),
+            user_name: "Damar".into(),
+            smoke_test_passed: true,
+            calibrated_at: 1_700_000_000,
+        };
+        store.upsert_calibrated_model(&rec).expect("upsert");
+
+        let loaded = store
+            .get_calibrated_model("huihui_ai/qwen3.5-abliterated:9b", "ollama")
+            .expect("get")
+            .expect("some");
+        assert_eq!(loaded, rec);
+        assert_eq!(store.list_calibrated_models().expect("list").len(), 1);
+
+        assert!(store
+            .is_model_calibrated(
+                "huihui_ai/qwen3.5-abliterated:9b",
+                "ollama",
+                "sha_v1",
+                "Damar",
+            )
+            .expect("is_cal"));
+
+        // Stale when user_name or rules_sha256 changes
+        assert!(!store
+            .is_model_calibrated(
+                "huihui_ai/qwen3.5-abliterated:9b",
+                "ollama",
+                "sha_v1",
+                "OtherUser",
+            )
+            .expect("stale user"));
+        assert!(!store
+            .is_model_calibrated(
+                "huihui_ai/qwen3.5-abliterated:9b",
+                "ollama",
+                "sha_v2",
+                "Damar",
+            )
+            .expect("stale rules"));
     }
 }

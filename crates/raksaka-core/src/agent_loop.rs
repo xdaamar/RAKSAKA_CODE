@@ -1,24 +1,29 @@
 use crate::budgeter::{ContextBudgeter, PromptMessage, PromptRole};
 use crate::events::{
     AgentLifecycleState, EngineEvent, FormattedDelta, HardwareSnapshot, HealthAlertPayload,
-    HealthLevel, PaceMode, SkillRuntimeStatus, StructuredLogEntry, ToolApprovalCard, UiCommand,
+    HealthLevel, HeavyProcessEntry, ModelRosterEntry, PaceMode, SkillRuntimeStatus,
+    StructuredLogEntry, ToolApprovalCard, UiCommand,
 };
 use crate::lifecycle::{IdempotencyGuard, LifecycleMachine, LoopBreaker};
 use crate::skill_audit::SkillAuditVerifier;
 use raksaka_guard::{
-    reap_agent_browser, HealthLevel as GuardHealthLevel, HysteresisEngine, HysteresisInput,
+    close_process_gracefully, force_terminate_process, reap_agent_browser,
+    scan_heavy_user_processes, HealthLevel as GuardHealthLevel, HysteresisEngine, HysteresisInput,
     TempSource as GuardTempSource, ThermalSensor, WinTelemetrySampler,
 };
 use raksaka_llm::{
-    prepare_image_from_path, repair_tool_json, ChatMessage, ChatOptions, ChatRequest, OllamaClient,
-    OllamaToolCall, OllamaToolFunction, VisionCapabilityCache,
+    chat_stream_openai_compat, discover_local_models, estimate_ram_fit, prepare_image_from_path,
+    repair_tool_json, ChatMessage, ChatOptions, ChatRequest, DiscoveryReport, LocalProvider,
+    OllamaClient, OllamaToolCall, OllamaToolFunction, RamFitLevel, VisionCapabilityCache,
 };
 use raksaka_memory::{
-    now_unix_secs, ExecutedToolRecord as DbExecutedToolRecord, MemoryStore, SessionCheckpoint,
+    now_unix_secs, CalibratedModelRecord, ExecutedToolRecord as DbExecutedToolRecord, MemoryStore,
+    SessionCheckpoint,
 };
 use raksaka_skills::{
-    calibrate_brain, load_embedded_default_skills, load_skills_from_dir, probe_all_clis,
-    probe_skills_availability, CalibrationConfig, SkillManifest, SkillRouter, DEFAULT_BAKED_MODEL,
+    calibrate_brain, calibrated_model_slug, compute_rules_sha256, load_builtin_core_prompt,
+    load_embedded_default_skills, load_skills_from_dir, probe_all_clis, probe_skills_availability,
+    run_training_pipeline, CalibrationConfig, SkillManifest, SkillRouter, DEFAULT_BAKED_MODEL,
     DEFAULT_BASE_MODEL,
 };
 use raksaka_tools::code_reader::{format_outline, list_dir, outline_file, read_range};
@@ -71,6 +76,10 @@ pub struct ActiveTurnState {
 pub struct AgentEngine {
     config: AgentConfig,
     user_name: String,
+    active_provider: LocalProvider,
+    active_endpoint: String,
+    active_is_trained: bool,
+    last_discovery: DiscoveryReport,
     memory: Arc<MemoryStore>,
     llm: OllamaClient,
     vision_cache: VisionCapabilityCache,
@@ -85,6 +94,7 @@ pub struct AgentEngine {
     pace_mode: PaceMode,
     thinking_visible: bool,
     last_ram_avail_mb: u64,
+    usable_ram_mb: u64,
     last_health_level: HealthLevel,
     active_turn: Option<ActiveTurnState>,
     turn_counter: i64,
@@ -112,10 +122,15 @@ impl AgentEngine {
         let (availability, _) = probe_skills_availability(&manifests, &cli_report, false);
         let router = SkillRouter::new(manifests.clone());
         let safety_gate = RiskClassifier::new(Some(config.workspace_root.clone()));
+        let active_endpoint = config.ollama_base_url.clone();
 
         Ok(Self {
             config,
             user_name: "User".to_string(),
+            active_provider: LocalProvider::Ollama,
+            active_endpoint,
+            active_is_trained: false,
+            last_discovery: DiscoveryReport::default(),
             memory,
             llm,
             vision_cache: VisionCapabilityCache::new(),
@@ -130,6 +145,7 @@ impl AgentEngine {
             pace_mode: PaceMode::Fast,
             thinking_visible: false,
             last_ram_avail_mb: 8192,
+            usable_ram_mb: 14028,
             last_health_level: HealthLevel::Normal,
             active_turn: None,
             turn_counter: 0,
@@ -139,9 +155,14 @@ impl AgentEngine {
 
     /// Run the main command + hardware telemetry event loop.
     pub async fn run(mut self, mut cmd_rx: mpsc::Receiver<UiCommand>) {
+        let mut telemetry = WinTelemetrySampler::new();
+        let initial_mem = telemetry.sample_memory();
+        self.last_ram_avail_mb = initial_mem.ram_avail_mb;
+        if initial_mem.ram_usable_mb > 0 {
+            self.usable_ram_mb = initial_mem.ram_usable_mb;
+        }
         self.emit_startup_state().await;
 
-        let mut telemetry = WinTelemetrySampler::new();
         let thermal = ThermalSensor::new();
         let mut hysteresis = HysteresisEngine::new();
         let mut tick = tokio::time::interval(Duration::from_secs(2));
@@ -162,6 +183,9 @@ impl AgentEngine {
                         Instant::now(),
                     );
                     self.last_ram_avail_mb = mem.ram_avail_mb;
+                    if mem.ram_usable_mb > 0 {
+                        self.usable_ram_mb = mem.ram_usable_mb;
+                    }
                     self.budgeter.update_for_ram(mem.ram_avail_mb);
                     let health_level = map_health_level(guard_lvl);
 
@@ -227,12 +251,23 @@ impl AgentEngine {
                 self.config.base_model = base;
             }
         }
+        if let Ok(Some(prov)) = self.memory.get_setting("active_provider") {
+            self.active_provider = parse_provider(&prov);
+        }
+        if let Ok(Some(ep)) = self.memory.get_setting("active_endpoint") {
+            if !ep.trim().is_empty() {
+                self.active_endpoint = ep;
+            }
+        }
 
         let statuses = self.build_skill_statuses();
         let _ = self
             .event_tx
             .send(EngineEvent::SkillStatusesUpdated(statuses))
             .await;
+
+        self.refresh_models_and_emit(None).await;
+        self.emit_process_advisor().await;
 
         let onboarded = self.memory.is_onboarding_completed().unwrap_or(false);
         if !onboarded {
@@ -243,7 +278,6 @@ impl AgentEngine {
                 })
                 .await;
         } else {
-            let needs_calibration = self.check_needs_calibration().await;
             let _ = self
                 .event_tx
                 .send(EngineEvent::ProfileLoaded {
@@ -251,17 +285,163 @@ impl AgentEngine {
                     workspace_path: self.config.workspace_root.clone(),
                     base_model: self.config.base_model.clone(),
                     calibrated_model: self.config.model_name.clone(),
-                    needs_calibration,
+                    needs_calibration: !self.active_is_trained,
                 })
                 .await;
         }
     }
 
-    async fn check_needs_calibration(&self) -> bool {
-        match tokio::time::timeout(Duration::from_secs(2), self.llm.list_tags()).await {
-            Ok(Ok(tags)) => !tags.iter().any(|t| t.name == self.config.model_name),
-            _ => true,
+    async fn refresh_models_and_emit(&mut self, custom_endpoint: Option<&str>) {
+        let report = discover_local_models(custom_endpoint).await;
+        self.last_discovery = report;
+
+        // Auto-select first discovered model if the current/default base_model isn't installed
+        let current_exists = self
+            .last_discovery
+            .models
+            .iter()
+            .any(|m| m.id == self.config.base_model && m.provider == self.active_provider);
+        if !current_exists {
+            if let Some(first) = self.last_discovery.models.first() {
+                self.config.base_model = first.id.clone();
+                self.active_provider = first.provider;
+                self.active_endpoint = first.endpoint.clone();
+            }
         }
+
+        self.emit_models_roster().await;
+    }
+
+    async fn emit_models_roster(&mut self) {
+        let rules_tpl = load_builtin_core_prompt(Some(&self.config.rules_path))
+            .unwrap_or_else(|_| CalibrationConfig::default().system_prompt);
+        let rules_sha = compute_rules_sha256(&self.user_name, &rules_tpl);
+
+        let mut roster = Vec::with_capacity(self.last_discovery.models.len());
+        let mut active_trained = false;
+        let mut active_calibrated_name = self.config.base_model.clone();
+
+        for m in &self.last_discovery.models {
+            let prov_str = m.provider.as_str();
+            let calibrated_name = if m.provider == LocalProvider::Ollama {
+                calibrated_model_slug(&m.id)
+            } else {
+                m.id.clone()
+            };
+
+            let db_rec = self
+                .memory
+                .get_calibrated_model(&m.id, prov_str)
+                .ok()
+                .flatten();
+            let db_match = self
+                .memory
+                .is_model_calibrated(&m.id, prov_str, &rules_sha, &self.user_name)
+                .unwrap_or(false);
+            let is_trained = if m.provider == LocalProvider::Ollama {
+                db_match
+                    && self
+                        .last_discovery
+                        .ollama_baked_tags
+                        .contains(&calibrated_name)
+            } else {
+                db_match
+            };
+            let is_stale = !is_trained
+                && db_rec
+                    .as_ref()
+                    .map(|r| r.smoke_test_passed)
+                    .unwrap_or(false);
+
+            if m.id == self.config.base_model && m.provider == self.active_provider {
+                active_trained = is_trained;
+                active_calibrated_name = if is_trained && m.provider == LocalProvider::Ollama {
+                    calibrated_name.clone()
+                } else {
+                    m.id.clone()
+                };
+            }
+
+            let size_gb = m
+                .size_bytes
+                .map(|b| (b as f32) / (1024.0 * 1024.0 * 1024.0));
+            let ram_fit = match estimate_ram_fit(m.size_bytes, self.usable_ram_mb) {
+                RamFitLevel::Optimal => "Optimal",
+                RamFitLevel::Tight => "Tight",
+                RamFitLevel::RiskOom => "RiskOOM",
+                RamFitLevel::Unknown => "Unknown",
+            }
+            .to_string();
+
+            roster.push(ModelRosterEntry {
+                id: m.id.clone(),
+                provider: prov_str.to_string(),
+                endpoint: m.endpoint.clone(),
+                size_gb,
+                ram_fit,
+                supports_vision: m.supports_vision,
+                is_trained,
+                is_stale,
+                calibrated_model_name: calibrated_name,
+            });
+        }
+
+        self.active_is_trained = active_trained;
+        self.config.model_name = active_calibrated_name;
+
+        let _ = self
+            .event_tx
+            .send(EngineEvent::ModelsDiscovered {
+                models: roster,
+                active_model: self.config.base_model.clone(),
+                active_provider: self.active_provider.as_str().to_string(),
+                active_is_trained: self.active_is_trained,
+                active_providers: self.last_discovery.active_providers.clone(),
+            })
+            .await;
+    }
+
+    async fn emit_process_advisor(&self) {
+        let raw = scan_heavy_user_processes(8);
+        let processes: Vec<HeavyProcessEntry> = raw
+            .into_iter()
+            .map(|p| HeavyProcessEntry {
+                pid: p.pid,
+                name: p.name,
+                rss_mb: p.rss_mb,
+            })
+            .collect();
+
+        let recommendation = if self.last_ram_avail_mb < 1843 {
+            if let Some(top) = processes.first() {
+                format!(
+                    "RAM avail {} MB (<1.8 GB). Pertimbangkan tutup '{}' ({} MB) sebelum menjalankan model.",
+                    self.last_ram_avail_mb, top.name, top.rss_mb
+                )
+            } else {
+                format!(
+                    "RAM avail {} MB (<1.8 GB). Gunakan model 4B-7B atau kurangi beban aplikasi.",
+                    self.last_ram_avail_mb
+                )
+            }
+        } else if let Some(top) = processes.first() {
+            format!(
+                "RAM aman ({} MB bebas). Aplikasi terberat: {} ({} MB).",
+                self.last_ram_avail_mb, top.name, top.rss_mb
+            )
+        } else {
+            format!("RAM aman ({} MB bebas). Tidak ada aplikasi berat terdeteksi.", self.last_ram_avail_mb)
+        };
+
+        let _ = self
+            .event_tx
+            .send(EngineEvent::ProcessAdvisorUpdated {
+                processes,
+                ram_avail_mb: self.last_ram_avail_mb,
+                ram_usable_mb: self.usable_ram_mb,
+                recommendation,
+            })
+            .await;
     }
 
     fn build_skill_statuses(&self) -> Vec<SkillRuntimeStatus> {
@@ -317,6 +497,73 @@ impl AgentEngine {
                     .await;
                 self.emit_toast("INFO", "CLI dependency probe updated").await;
             }
+            UiCommand::RefreshModels { custom_endpoint } => {
+                self.refresh_models_and_emit(custom_endpoint.as_deref()).await;
+                self.emit_process_advisor().await;
+            }
+            UiCommand::SelectModel {
+                base_model,
+                provider,
+                endpoint,
+            } => {
+                self.config.base_model = base_model.clone();
+                self.active_provider = parse_provider(&provider);
+                self.active_endpoint = endpoint.clone();
+                let _ = self.memory.set_setting("base_model", &base_model);
+                let _ = self.memory.set_setting("active_provider", &provider);
+                let _ = self.memory.set_setting("active_endpoint", &endpoint);
+                self.emit_models_roster().await;
+                let _ = self
+                    .event_tx
+                    .send(EngineEvent::ProfileLoaded {
+                        user_name: self.user_name.clone(),
+                        workspace_path: self.config.workspace_root.clone(),
+                        base_model: self.config.base_model.clone(),
+                        calibrated_model: self.config.model_name.clone(),
+                        needs_calibration: !self.active_is_trained,
+                    })
+                    .await;
+                self.emit_toast("INFO", &format!("Active model: {base_model} ({provider})"))
+                    .await;
+            }
+            UiCommand::StartModelTraining {
+                base_model,
+                provider,
+                endpoint,
+            } => {
+                Box::pin(self.execute_training_pipeline(base_model, provider, endpoint, cmd_rx))
+                    .await;
+            }
+            UiCommand::CancelModelTraining => {}
+            UiCommand::RefreshProcessAdvisor => {
+                self.emit_process_advisor().await;
+            }
+            UiCommand::CloseProcessSafe { pid } => {
+                match close_process_gracefully(pid) {
+                    Ok(true) => {
+                        self.emit_toast("INFO", &format!("Sent WM_CLOSE to PID {pid}")).await;
+                    }
+                    Ok(false) => {
+                        self.emit_toast("WARN", &format!("No top-level window found for PID {pid}"))
+                            .await;
+                    }
+                    Err(e) => {
+                        self.emit_toast("WARN", &e).await;
+                    }
+                }
+                self.emit_process_advisor().await;
+            }
+            UiCommand::ForceKillProcess { pid } => {
+                match force_terminate_process(pid) {
+                    Ok(()) => {
+                        self.emit_toast("INFO", &format!("Terminated PID {pid}")).await;
+                    }
+                    Err(e) => {
+                        self.emit_toast("WARN", &e).await;
+                    }
+                }
+                self.emit_process_advisor().await;
+            }
             UiCommand::SwitchWorkspace(path) => {
                 self.config.workspace_root = path.clone();
                 self.safety_gate = RiskClassifier::new(Some(path.clone()));
@@ -347,7 +594,7 @@ impl AgentEngine {
                     .set_setting("workspace_path", &workspace_path.to_string_lossy());
                 let _ = self.memory.set_onboarding_completed(true);
 
-                let needs_calibration = self.check_needs_calibration().await;
+                self.emit_models_roster().await;
                 let _ = self
                     .event_tx
                     .send(EngineEvent::ProfileLoaded {
@@ -355,7 +602,7 @@ impl AgentEngine {
                         workspace_path,
                         base_model: self.config.base_model.clone(),
                         calibrated_model: self.config.model_name.clone(),
-                        needs_calibration,
+                        needs_calibration: !self.active_is_trained,
                     })
                     .await;
             }
@@ -371,7 +618,7 @@ impl AgentEngine {
                     self.config.base_model = base_model.trim().to_string();
                     let _ = self.memory.set_setting("base_model", &self.config.base_model);
                 }
-                let needs_calibration = self.check_needs_calibration().await;
+                self.emit_models_roster().await;
                 let _ = self
                     .event_tx
                     .send(EngineEvent::ProfileLoaded {
@@ -379,7 +626,7 @@ impl AgentEngine {
                         workspace_path: self.config.workspace_root.clone(),
                         base_model: self.config.base_model.clone(),
                         calibrated_model: self.config.model_name.clone(),
-                        needs_calibration,
+                        needs_calibration: !self.active_is_trained,
                     })
                     .await;
                 self.emit_toast("INFO", "Profile & model settings saved").await;
@@ -480,6 +727,130 @@ impl AgentEngine {
                 Box::pin(self.run_prompt_turn(session_id, text, image_path, None, cmd_rx)).await;
             }
             UiCommand::ApproveTool { .. } => {}
+        }
+    }
+
+    async fn execute_training_pipeline(
+        &mut self,
+        base_model: String,
+        provider: String,
+        endpoint: String,
+        cmd_rx: &mut mpsc::Receiver<UiCommand>,
+    ) {
+        let prov = parse_provider(&provider);
+        let target_model = if prov == LocalProvider::Ollama {
+            calibrated_model_slug(&base_model)
+        } else {
+            base_model.clone()
+        };
+
+        let mut cfg = CalibrationConfig::from_rules_file(&self.config.rules_path).unwrap_or_default();
+        cfg.base_model = base_model.clone();
+        cfg.target_model = target_model.clone();
+        cfg.user_name = self.user_name.clone();
+
+        let cancel = CancellationToken::new();
+        let cancel_clone = cancel.clone();
+        let tx = self.event_tx.clone();
+        let bm_clone = base_model.clone();
+        let usable = self.usable_ram_mb;
+        let ep_clone = endpoint.clone();
+
+        let fut = run_training_pipeline(
+            prov,
+            &ep_clone,
+            &cfg,
+            usable,
+            move |pct, stage, line| {
+                let _ = tx.try_send(EngineEvent::TrainingProgress {
+                    base_model: bm_clone.clone(),
+                    percent: pct,
+                    stage: stage.to_string(),
+                    log_line: line,
+                    finished: false,
+                    success: false,
+                });
+            },
+            cancel_clone,
+        );
+        tokio::pin!(fut);
+
+        let result = loop {
+            tokio::select! {
+                res = &mut fut => break res,
+                Some(cmd) = cmd_rx.recv() => {
+                    if matches!(cmd, UiCommand::CancelModelTraining) {
+                        cancel.cancel();
+                    }
+                }
+            }
+        };
+
+        match result {
+            Ok(report) => {
+                let rec = CalibratedModelRecord {
+                    base_model: base_model.clone(),
+                    provider: prov.as_str().to_string(),
+                    calibrated_model_name: report.model.clone(),
+                    rules_sha256: report.rules_sha256.clone(),
+                    user_name: self.user_name.clone(),
+                    smoke_test_passed: report.smoke_test_passed,
+                    calibrated_at: now_unix_secs(),
+                };
+                let _ = self.memory.upsert_calibrated_model(&rec);
+
+                self.config.base_model = base_model.clone();
+                self.active_provider = prov;
+                self.active_endpoint = endpoint;
+                self.config.model_name = report.model.clone();
+                self.active_is_trained = report.smoke_test_passed;
+
+                if prov == LocalProvider::Ollama && report.smoke_test_passed {
+                    self.last_discovery
+                        .ollama_baked_tags
+                        .insert(report.model.clone());
+                }
+
+                let _ = self
+                    .event_tx
+                    .send(EngineEvent::TrainingProgress {
+                        base_model,
+                        percent: 100,
+                        stage: "Certified".to_string(),
+                        log_line: format!(
+                            "Model '{}' certified (smoke_ok={})",
+                            report.model, report.smoke_test_passed
+                        ),
+                        finished: true,
+                        success: report.smoke_test_passed,
+                    })
+                    .await;
+
+                self.emit_models_roster().await;
+                let _ = self
+                    .event_tx
+                    .send(EngineEvent::ProfileLoaded {
+                        user_name: self.user_name.clone(),
+                        workspace_path: self.config.workspace_root.clone(),
+                        base_model: self.config.base_model.clone(),
+                        calibrated_model: self.config.model_name.clone(),
+                        needs_calibration: !self.active_is_trained,
+                    })
+                    .await;
+            }
+            Err(e) => {
+                let _ = self
+                    .event_tx
+                    .send(EngineEvent::TrainingProgress {
+                        base_model,
+                        percent: 0,
+                        stage: "Failed".to_string(),
+                        log_line: format!("Training failed: {e}"),
+                        finished: true,
+                        success: false,
+                    })
+                    .await;
+            }
         }
     }
 
@@ -663,6 +1034,14 @@ impl AgentEngine {
             }
         }
 
+        let index0_system = if self.active_provider == LocalProvider::Ollama && self.active_is_trained {
+            "RAKSAKA_BAKED_SYSTEM_INDEX_0".to_string()
+        } else {
+            let tpl = load_builtin_core_prompt(Some(&self.config.rules_path))
+                .unwrap_or_else(|_| CalibrationConfig::default().system_prompt);
+            tpl.replace("{{USER_NAME}}", &self.user_name)
+        };
+
         let addendum = (!addendum_parts.is_empty()).then(|| addendum_parts.join("\n"));
         let mut history = vec![PromptMessage::user(&user_text)];
 
@@ -671,7 +1050,7 @@ impl AgentEngine {
             let Some(turn) = &self.active_turn else { break };
             let cancel = turn.cancel.clone();
             let assembled = self.budgeter.assemble_kv_safe_prompt(
-                "RAKSAKA_BAKED_SYSTEM_INDEX_0",
+                &index0_system,
                 addendum.as_deref(),
                 None,
                 &history,
@@ -711,18 +1090,25 @@ impl AgentEngine {
                 keep_alive: None,
             };
 
-            let mut rx = match self.llm.chat_stream(req, cancel.clone()).await {
+            let stream_res = match self.active_provider {
+                LocalProvider::Ollama => self.llm.chat_stream(req, cancel.clone()).await,
+                LocalProvider::LmStudio | LocalProvider::LlamaCpp | LocalProvider::Custom => {
+                    chat_stream_openai_compat(&self.active_endpoint, req, cancel.clone()).await
+                }
+            };
+
+            let mut rx = match stream_res {
                 Ok(rx) => rx,
                 Err(e) => {
                     let err_str = e.to_string();
                     self.emit_log("ERROR", "LLM", &err_str).await;
                     let guidance = format!(
                         "SKILL YANG DIPAKAI: Tidak Ada (Direct)\n\n\
-                        Gagal terhubung ke Ollama ({}).\n\
-                        Pastikan Ollama sudah berjalan, model dasar sudah di-pull (`ollama pull {}`), \
-                        dan jalankan 1-Click Calibrate di Tab 3 (Rules & Skills).\n\
+                        Gagal terhubung ke {} ({}).\n\
+                        Pastikan runtime AI lokal berjalan dan pilih/train model di Tab 3 (Brain & Skills).\n\
                         Detail error: {err_str}",
-                        self.config.ollama_base_url, self.config.base_model
+                        self.active_provider.display_name(),
+                        self.active_endpoint
                     );
                     let _ = self
                         .event_tx
@@ -789,7 +1175,6 @@ impl AgentEngine {
                 }
             }
 
-            // Fallback JSON tool-call parser if native tool_calls is empty
             if step_tool_calls.is_empty() {
                 step_tool_calls = extract_fallback_tool_calls(&step_answer);
             }
@@ -811,7 +1196,6 @@ impl AgentEngine {
 
             history.push(PromptMessage::assistant(&step_answer));
 
-            // Execute requested tool calls
             for call in step_tool_calls {
                 let tool_name = call.function.name.clone();
                 let raw_args = call.function.arguments.to_string();
@@ -1003,8 +1387,14 @@ impl AgentEngine {
                 let approved = match decision.level {
                     RiskLevel::Blocked => return Err(decision.reason),
                     RiskLevel::ConfirmRequired => {
-                        self.request_approval("run_powershell", cmd_str, cmd_str, &decision.reason, cmd_rx)
-                            .await
+                        self.request_approval(
+                            "run_powershell",
+                            cmd_str,
+                            cmd_str,
+                            &decision.reason,
+                            cmd_rx,
+                        )
+                        .await
                     }
                     RiskLevel::Safe => true,
                 };
@@ -1132,6 +1522,15 @@ impl AgentEngine {
     }
 }
 
+fn parse_provider(raw: &str) -> LocalProvider {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "ollama" => LocalProvider::Ollama,
+        "lmstudio" | "lm_studio" | "lm studio" => LocalProvider::LmStudio,
+        "llamacpp" | "llama_cpp" | "llama.cpp" => LocalProvider::LlamaCpp,
+        _ => LocalProvider::Custom,
+    }
+}
+
 /// Build OpenAI-compatible Ollama function tool schemas for up to 6 active tools per turn.
 pub fn build_tool_schemas(allowed_tools: &[String]) -> Vec<serde_json::Value> {
     let mut names: Vec<String> = Vec::new();
@@ -1140,7 +1539,6 @@ pub fn build_tool_schemas(allowed_tools: &[String]) -> Vec<serde_json::Value> {
             names.push(t.clone());
         }
     }
-    // Always ensure list_dir & run_powershell are available if slots remain (<= 6 tools)
     for core in ["list_dir", "run_powershell"] {
         if names.len() < 6 && !names.iter().any(|n| n == core) {
             names.push(core.to_string());

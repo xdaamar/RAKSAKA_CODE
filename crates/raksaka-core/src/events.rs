@@ -62,6 +62,26 @@ pub struct SkillRuntimeStatus {
 }
 
 #[derive(Debug, Clone)]
+pub struct ModelRosterEntry {
+    pub id: String,
+    pub provider: String,
+    pub endpoint: String,
+    pub size_gb: Option<f32>,
+    pub ram_fit: String,
+    pub supports_vision: Option<bool>,
+    pub is_trained: bool,
+    pub is_stale: bool,
+    pub calibrated_model_name: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct HeavyProcessEntry {
+    pub pid: u32,
+    pub name: String,
+    pub rss_mb: u64,
+}
+
+#[derive(Debug, Clone)]
 pub enum UiCommand {
     SendPrompt {
         session_id: String,
@@ -102,6 +122,27 @@ pub enum UiCommand {
         base_model: String,
     },
     ReprobeSkills,
+    RefreshModels {
+        custom_endpoint: Option<String>,
+    },
+    SelectModel {
+        base_model: String,
+        provider: String,
+        endpoint: String,
+    },
+    StartModelTraining {
+        base_model: String,
+        provider: String,
+        endpoint: String,
+    },
+    CancelModelTraining,
+    RefreshProcessAdvisor,
+    CloseProcessSafe {
+        pid: u32,
+    },
+    ForceKillProcess {
+        pid: u32,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -149,6 +190,27 @@ pub enum EngineEvent {
         tool_name: String,
         summary: String,
         success: bool,
+    },
+    ModelsDiscovered {
+        models: Vec<ModelRosterEntry>,
+        active_model: String,
+        active_provider: String,
+        active_is_trained: bool,
+        active_providers: Vec<String>,
+    },
+    TrainingProgress {
+        base_model: String,
+        percent: u8,
+        stage: String,
+        log_line: String,
+        finished: bool,
+        success: bool,
+    },
+    ProcessAdvisorUpdated {
+        processes: Vec<HeavyProcessEntry>,
+        ram_avail_mb: u64,
+        ram_usable_mb: u64,
+        recommendation: String,
     },
 }
 

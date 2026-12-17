@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -21,7 +22,16 @@ pub enum MemoryError {
 
 pub type Result<T> = std::result::Result<T, MemoryError>;
 
-/// Returns current UNIX timestamp in seconds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CalibratedModelRecord {
+    pub base_model: String,
+    pub provider: String,
+    pub calibrated_model_name: String,
+    pub rules_sha256: String,
+    pub user_name: String,
+    pub smoke_test_passed: bool,
+    pub calibrated_at: i64,
+}
 pub fn now_unix_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -222,6 +232,18 @@ impl MemoryStore {
                 value TEXT NOT NULL,
                 updated_at INTEGER NOT NULL
             );
+
+            -- 10. Calibrated Models Registry
+            CREATE TABLE IF NOT EXISTS calibrated_models (
+                base_model TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                calibrated_model_name TEXT NOT NULL,
+                rules_sha256 TEXT NOT NULL,
+                user_name TEXT NOT NULL,
+                smoke_test_passed INTEGER NOT NULL,
+                calibrated_at INTEGER NOT NULL,
+                PRIMARY KEY (base_model, provider)
+            );
             ",
         )?;
         Ok(())
@@ -334,5 +356,115 @@ impl MemoryStore {
     /// Marks initial onboarding as completed or incomplete.
     pub fn set_onboarding_completed(&self, done: bool) -> Result<()> {
         self.set_setting("onboarding_completed", if done { "true" } else { "false" })
+    }
+
+    /// Inserts or updates a calibrated model record in `calibrated_models`.
+    pub fn upsert_calibrated_model(&self, rec: &CalibratedModelRecord) -> Result<()> {
+        let calibrated_at = if rec.calibrated_at > 0 {
+            rec.calibrated_at
+        } else {
+            now_unix_secs()
+        };
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "
+            INSERT INTO calibrated_models (
+                base_model, provider, calibrated_model_name, rules_sha256,
+                user_name, smoke_test_passed, calibrated_at
+            )
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            ON CONFLICT(base_model, provider) DO UPDATE SET
+                calibrated_model_name = excluded.calibrated_model_name,
+                rules_sha256 = excluded.rules_sha256,
+                user_name = excluded.user_name,
+                smoke_test_passed = excluded.smoke_test_passed,
+                calibrated_at = excluded.calibrated_at
+            ",
+            rusqlite::params![
+                rec.base_model,
+                rec.provider,
+                rec.calibrated_model_name,
+                rec.rules_sha256,
+                rec.user_name,
+                if rec.smoke_test_passed { 1 } else { 0 },
+                calibrated_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Fetches a calibrated model record by `(base_model, provider)`.
+    pub fn get_calibrated_model(
+        &self,
+        base_model: &str,
+        provider: &str,
+    ) -> Result<Option<CalibratedModelRecord>> {
+        let conn = self.lock_conn()?;
+        let row = conn
+            .query_row(
+                "
+                SELECT base_model, provider, calibrated_model_name, rules_sha256,
+                       user_name, smoke_test_passed, calibrated_at
+                FROM calibrated_models
+                WHERE base_model = ?1 AND provider = ?2
+                ",
+                rusqlite::params![base_model, provider],
+                |r| {
+                    Ok(CalibratedModelRecord {
+                        base_model: r.get(0)?,
+                        provider: r.get(1)?,
+                        calibrated_model_name: r.get(2)?,
+                        rules_sha256: r.get(3)?,
+                        user_name: r.get(4)?,
+                        smoke_test_passed: r.get::<_, i64>(5)? != 0,
+                        calibrated_at: r.get(6)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    /// Lists all calibrated model records ordered by `calibrated_at DESC`.
+    pub fn list_calibrated_models(&self) -> Result<Vec<CalibratedModelRecord>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "
+            SELECT base_model, provider, calibrated_model_name, rules_sha256,
+                   user_name, smoke_test_passed, calibrated_at
+            FROM calibrated_models
+            ORDER BY calibrated_at DESC, base_model ASC
+            ",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(CalibratedModelRecord {
+                base_model: r.get(0)?,
+                provider: r.get(1)?,
+                calibrated_model_name: r.get(2)?,
+                rules_sha256: r.get(3)?,
+                user_name: r.get(4)?,
+                smoke_test_passed: r.get::<_, i64>(5)? != 0,
+                calibrated_at: r.get(6)?,
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Returns true only when the model is calibrated, passed smoke test, and matches
+    /// both `current_rules_sha256` and `current_user_name`.
+    pub fn is_model_calibrated(
+        &self,
+        base_model: &str,
+        provider: &str,
+        current_rules_sha256: &str,
+        current_user_name: &str,
+    ) -> Result<bool> {
+        let Some(rec) = self.get_calibrated_model(base_model, provider)? else {
+            return Ok(false);
+        };
+        Ok(rec.smoke_test_passed
+            && rec.rules_sha256 == current_rules_sha256
+            && rec.user_name == current_user_name)
     }
 }
