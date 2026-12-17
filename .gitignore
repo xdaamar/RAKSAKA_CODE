@@ -6,4 +6,11 @@
 *.db-shm
 *.log
 *.raksaka.tmp
+*.tmp
+*.bak
 .env
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+config/default_config.toml

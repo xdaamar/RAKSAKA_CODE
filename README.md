@@ -21,7 +21,7 @@
   <a href="#why-raksaka-code">Why Raksaka?</a> &bull;
   <a href="#key-features">Key Features</a> &bull;
   <a href="#9-default-mece-micro-skills">9 MECE Skills</a> &bull;
-  <a href="#quick-start">Quick Start</a> &bull;
+  <a href="#quick-start--download">Download &amp; Quick Start</a> &bull;
   <a href="#project-structure">Project Structure</a>
 </p>
 
@@ -78,11 +78,20 @@ Each skill in `skills/<id>/SKILL.md` (and embedded inside `raksaka.exe`) follows
 
 ---
 
-## Quick Start
+## Quick Start &amp; Download
 
-### 1. Prepare Ollama (16 GB RAM Recommended Profile)
+### 1. Download Raksaka Code (Windows 10/11 x64)
 
-Install [Ollama](https://ollama.com/) and pull the base 9B model:
+Download the latest release from **[GitHub Releases](https://github.com/xdaamar/RAKSAKA_CODE/releases)**:
+
+- **Installer (Recommended):** `RaksakaCode-Setup-1.0.0-x64.exe` (per-user `%LOCALAPPDATA%\Programs\RaksakaCode`, no admin/UAC prompt, Start Menu + Desktop shortcut)
+- **Portable ZIP:** `RaksakaCode-Portable-1.0.0-x64.zip` (extract `raksaka.exe` anywhere — zero VC++ Redistributable or external folder dependencies)
+
+Verify checksums against `SHA256SUMS.txt` attached to each release.
+
+### 2. Prepare Ollama (16 GB RAM Recommended Profile)
+
+Install [Ollama](https://ollama.com/) (or LM Studio / `llama.cpp`) and pull the base 9B model:
 
 ```powershell
 ollama pull huihui_ai/qwen3.5-abliterated:9b
@@ -93,7 +102,14 @@ setx OLLAMA_KV_CACHE_TYPE q8_0
 setx OLLAMA_MAX_LOADED_MODELS 1
 ```
 
-### 2. Build from Source (or Copy Standalone `raksaka.exe`)
+### 3. First-Run Onboarding &amp; Calibration
+
+1. Launch `raksaka.exe` (double-click, zero console window) and complete the first-launch setup card (your display name + workspace folder).
+2. Open **Models &amp; Training** (`Ctrl+2`) — or click the model selector pill in **Workspace** — to review detected Ollama / LM Studio / llama.cpp models, free RAM with the **Process RAM Advisor**, and click **[Mulai Training &amp; Kalibrasi]** to flip the badge from **Grey** to **Blue Verified**.
+3. Start coding or auditing your workspace!
+
+<details>
+<summary><strong>Build from Source (Developers / CI)</strong></summary>
 
 - **OS:** Windows 10 / 11 (x64)
 - **Toolchain:** Rust `1.98+` (`cargo`, MSVC target — `.cargo/config.toml` enables `+crt-static`)
@@ -106,25 +122,14 @@ cd RAKSAKA_CODE
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 
-# Build standalone portable binary (~5.6 MB, zero external DLL/folder deps)
+# Build standalone portable binary (zero external DLL/folder deps)
 cargo build --release -p raksaka-app
-```
 
-The compiled executable is output at `target\release\raksaka.exe` and can be copied anywhere on any Windows 10/11 x64 machine without VC++ Redistributable or external `skills/` folders.
-
-### 3. Build Windows Installer & Portable ZIP
-
-Run the release packager to produce `dist\RaksakaCode-Portable-1.0.0-x64.zip`, `dist\RaksakaCode-Setup-1.0.0-x64.exe` (via [Inno Setup 6](https://jrsoftware.org/isinfo.php) if installed), and `dist\SHA256SUMS.txt`:
-
-```powershell
+# Package Portable ZIP, Inno Setup EXE (if iscc is installed), and SHA256SUMS.txt
 .\scripts\build_release.ps1 -Version 1.0.0
 ```
 
-### 4. First-Run Onboarding & Calibration
-
-1. Launch `raksaka.exe` (double-click, zero console window) and complete the first-launch setup card (your display name + workspace folder).
-2. Open **Models & Training** (`Ctrl+2`) — or click the model selector pill in **Workspace** — to review detected Ollama / LM Studio / llama.cpp models, free RAM with the **Process RAM Advisor**, and click **[Mulai Training & Kalibrasi]** to flip the badge from **Grey** to **Blue Verified**.
-3. Start coding or auditing your workspace!
+</details>
 
 ---
 
@@ -137,7 +142,6 @@ RAKSAKA_CODE/
 ├── Cargo.toml                  # Workspace manifest + release LTO/strip profile
 ├── LICENSE                     # MIT License
 ├── assets/                     # Transparent crab logo, banner, app icon, verified seals
-├── config/default_config.toml  # Reference hardware, Ollama, UI & safety defaults
 ├── installer/raksaka_setup.iss # Inno Setup 6 per-user Windows installer script
 ├── rules/builtin_core.md       # Baked Global Constitution (Index-0 KV-cached)
 ├── scripts/build_release.ps1   # Portable ZIP + Setup EXE + SHA256SUMS packager
