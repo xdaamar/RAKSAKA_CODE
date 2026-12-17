@@ -444,10 +444,13 @@ unsafe extern "system" fn main_wnd_proc(
         WM_ERASEBKGND => LRESULT(1),
         WM_CTLCOLOREDIT => {
             let hdc = HDC(wparam.0 as *mut _);
-            let ctx = ctx_rc.borrow();
-            SetTextColor(hdc, colors::TEXT_PRIMARY);
-            SetBkColor(hdc, colors::BG_CARD);
-            LRESULT(ctx.theme.brush_card.0 as isize)
+            if let Ok(ctx) = ctx_rc.try_borrow() {
+                SetTextColor(hdc, colors::TEXT_PRIMARY);
+                SetBkColor(hdc, colors::BG_CARD);
+                LRESULT(ctx.theme.brush_card.0 as isize)
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
         }
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
@@ -457,8 +460,7 @@ unsafe extern "system" fn main_wnd_proc(
             let w = rect.right.max(1);
             let h = rect.bottom.max(1);
 
-            {
-                let mut ctx = ctx_rc.borrow_mut();
+            if let Ok(mut ctx) = ctx_rc.try_borrow_mut() {
                 let WindowContext {
                     state,
                     theme,
@@ -494,15 +496,17 @@ unsafe extern "system" fn main_wnd_proc(
                 state.chrome_hit_targets = chrome_hits;
 
                 let _ = BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
+                let _ = EndPaint(hwnd, &ps);
+            } else {
+                let _ = EndPaint(hwnd, &ps);
+                let _ = InvalidateRect(hwnd, None, false);
             }
-
-            let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-            let action = ctx_rc.borrow().state.hit_test(x, y);
+            let action = ctx_rc.try_borrow().ok().and_then(|ctx| ctx.state.hit_test(x, y));
             if let Some(act) = action {
                 handle_hit_action(hwnd, &ctx_rc, act);
             }
@@ -510,8 +514,7 @@ unsafe extern "system" fn main_wnd_proc(
         }
         WM_MOUSEWHEEL => {
             let delta = ((wparam.0 >> 16) as i16) as i32;
-            {
-                let mut ctx = ctx_rc.borrow_mut();
+            if let Ok(mut ctx) = ctx_rc.try_borrow_mut() {
                 if ctx.state.active_tab == ActiveTab::Workspace
                     && !ctx.state.onboarding_required
                     && !ctx.state.bubbles.is_empty()
@@ -527,23 +530,23 @@ unsafe extern "system" fn main_wnd_proc(
             let hdrop = HDROP(wparam.0 as *mut _);
             let mut buf = [0u16; 520];
             let len = DragQueryFileW(hdrop, 0, Some(&mut buf));
+            DragFinish(hdrop);
             if len > 0 {
                 let path = PathBuf::from(String::from_utf16_lossy(&buf[..len as usize]));
-                if is_supported_image(&path) {
-                    let mut ctx = ctx_rc.borrow_mut();
-                    ctx.state.pending_image = Some(path);
-                    ctx.state.toast_message = None;
-                } else {
-                    let mut ctx = ctx_rc.borrow_mut();
-                    ctx.state.toast_level = "WARN".to_string();
-                    ctx.state.toast_message = Some(
-                        "Format file tidak didukung untuk lampiran gambar (gunakan PNG/JPG/WEBP)."
-                            .to_string(),
-                    );
+                if let Ok(mut ctx) = ctx_rc.try_borrow_mut() {
+                    if is_supported_image(&path) {
+                        ctx.state.pending_image = Some(path);
+                        ctx.state.toast_message = None;
+                    } else {
+                        ctx.state.toast_level = "WARN".to_string();
+                        ctx.state.toast_message = Some(
+                            "Format file tidak didukung untuk lampiran gambar (gunakan PNG/JPG/WEBP)."
+                                .to_string(),
+                        );
+                    }
                 }
                 let _ = InvalidateRect(hwnd, None, false);
             }
-            DragFinish(hdrop);
             LRESULT(0)
         }
         WM_KEYDOWN => {
@@ -551,28 +554,41 @@ unsafe extern "system" fn main_wnd_proc(
             LRESULT(0)
         }
         WM_APP_ENGINE_EVENT => {
-            let (need_layout, anim_active) = drain_engine_events(&ctx_rc);
-            if need_layout {
-                sync_child_controls(hwnd, &ctx_rc);
-            }
-            if anim_active {
-                let _ = SetTimer(hwnd, IDT_ANIM_TIMER, 350, None);
+            if let Some((need_layout, anim_active)) = drain_engine_events(&ctx_rc) {
+                if need_layout {
+                    sync_child_controls(hwnd, &ctx_rc);
+                }
+                if anim_active {
+                    let _ = SetTimer(hwnd, IDT_ANIM_TIMER, 350, None);
+                } else {
+                    let _ = KillTimer(hwnd, IDT_ANIM_TIMER);
+                }
+                let _ = InvalidateRect(hwnd, None, false);
             } else {
-                let _ = KillTimer(hwnd, IDT_ANIM_TIMER);
+                let _ = PostMessageW(hwnd, WM_APP_ENGINE_EVENT, WPARAM(0), LPARAM(0));
             }
-            let _ = InvalidateRect(hwnd, None, false);
             LRESULT(0)
         }
         WM_TIMER => {
             if wparam.0 == IDT_ANIM_TIMER {
-                let mut ctx = ctx_rc.borrow_mut();
-                if ctx.state.training_in_progress {
-                    ctx.state.training_anim_frame = (ctx.state.training_anim_frame + 1) % 4;
-                    drop(ctx);
-                    let _ = InvalidateRect(hwnd, None, false);
+                let keep_running = if let Ok(mut ctx) = ctx_rc.try_borrow_mut() {
+                    if ctx.state.training_in_progress {
+                        ctx.state.training_anim_frame = (ctx.state.training_anim_frame + 1) % 4;
+                        Some(true)
+                    } else {
+                        Some(false)
+                    }
                 } else {
-                    drop(ctx);
-                    let _ = KillTimer(hwnd, IDT_ANIM_TIMER);
+                    None
+                };
+                match keep_running {
+                    Some(true) => {
+                        let _ = InvalidateRect(hwnd, None, false);
+                    }
+                    Some(false) => {
+                        let _ = KillTimer(hwnd, IDT_ANIM_TIMER);
+                    }
+                    None => {}
                 }
             }
             LRESULT(0)
@@ -597,24 +613,35 @@ unsafe extern "system" fn main_wnd_proc(
 }
 
 fn sync_child_controls(hwnd: HWND, ctx_rc: &SharedCtx) {
+    let Ok((show_composer, show_onboard, edit_hwnd, onboarding_edit_hwnd)) = ctx_rc
+        .try_borrow()
+        .map(|ctx| {
+            let is_ws = ctx.state.active_tab == ActiveTab::Workspace;
+            (
+                is_ws && !ctx.state.onboarding_required,
+                is_ws && ctx.state.onboarding_required,
+                ctx.edit_hwnd,
+                ctx.onboarding_edit_hwnd,
+            )
+        })
+    else {
+        return;
+    };
+
     unsafe {
         let mut rect = RECT::default();
         let _ = GetClientRect(hwnd, &mut rect);
-        let ctx = ctx_rc.borrow();
-        let is_ws = ctx.state.active_tab == ActiveTab::Workspace;
-        let show_onboard = is_ws && ctx.state.onboarding_required;
-        let show_composer = is_ws && !ctx.state.onboarding_required;
 
-        let _ = ShowWindow(ctx.edit_hwnd, if show_composer { SW_SHOW } else { SW_HIDE });
+        let _ = ShowWindow(edit_hwnd, if show_composer { SW_SHOW } else { SW_HIDE });
         let _ = ShowWindow(
-            ctx.onboarding_edit_hwnd,
+            onboarding_edit_hwnd,
             if show_onboard { SW_SHOW } else { SW_HIDE },
         );
 
         if show_composer {
             let er = input_edit_rect(rect.right, rect.bottom);
             let _ = MoveWindow(
-                ctx.edit_hwnd,
+                edit_hwnd,
                 er.left,
                 er.top,
                 (er.right - er.left).max(100),
@@ -625,7 +652,7 @@ fn sync_child_controls(hwnd: HWND, ctx_rc: &SharedCtx) {
         if show_onboard {
             let or = onboarding_name_edit_rect(rect.right, rect.bottom);
             let _ = MoveWindow(
-                ctx.onboarding_edit_hwnd,
+                onboarding_edit_hwnd,
                 or.left,
                 or.top,
                 (or.right - or.left).max(120),
@@ -673,7 +700,7 @@ unsafe extern "system" fn edit_subclass_proc(
         }
     }
 
-    let orig = ctx_rc.borrow().orig_edit_proc;
+    let orig = ctx_rc.try_borrow().ok().and_then(|c| c.orig_edit_proc);
     match orig {
         Some(f) => CallWindowProcW(Some(f), hwnd, msg, wparam, lparam),
         None => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -746,47 +773,54 @@ fn handle_hit_action(hwnd: HWND, ctx_rc: &SharedCtx, action: HitAction) {
             }
         }
         HitAction::CompleteOnboarding => {
-            {
+            let onboarding_edit = match ctx_rc.try_borrow() {
+                Ok(c) => c.onboarding_edit_hwnd,
+                Err(_) => return,
+            };
+            let raw_name = read_edit_text(onboarding_edit);
+            let user_name = if raw_name.trim().is_empty() {
+                "User".to_string()
+            } else {
+                raw_name.trim().to_string()
+            };
+            let cmd = {
                 let mut ctx = ctx_rc.borrow_mut();
-                let raw_name = read_edit_text(ctx.onboarding_edit_hwnd);
-                let user_name = if raw_name.trim().is_empty() {
-                    "User".to_string()
-                } else {
-                    raw_name.trim().to_string()
-                };
                 ctx.state.user_name = user_name.clone();
                 let was_editing = ctx.state.editing_profile;
                 ctx.state.onboarding_required = false;
                 ctx.state.editing_profile = false;
                 let ws = ctx.state.workspace_path.clone();
                 let base_model = ctx.state.base_model.clone();
-                if was_editing {
-                    let _ = ctx.cmd_tx.send(UiCommand::UpdateUserProfile {
+                let tx = ctx.cmd_tx.clone();
+                let cmd = if was_editing {
+                    UiCommand::UpdateUserProfile {
                         user_name,
                         base_model,
-                    });
+                    }
                 } else {
-                    let _ = ctx.cmd_tx.send(UiCommand::CompleteOnboarding {
+                    UiCommand::CompleteOnboarding {
                         user_name,
                         workspace_path: ws,
-                    });
-                }
-            }
+                    }
+                };
+                (tx, cmd)
+            };
+            let _ = cmd.0.send(cmd.1);
             sync_child_controls(hwnd, ctx_rc);
             unsafe {
                 let _ = InvalidateRect(hwnd, None, false);
             }
         }
         HitAction::EditUserProfile => {
-            {
+            let (onboarding_edit, w_name) = {
                 let mut ctx = ctx_rc.borrow_mut();
                 ctx.state.editing_profile = true;
                 ctx.state.onboarding_required = true;
                 ctx.state.active_tab = ActiveTab::Workspace;
-                let w_name = wide(&ctx.state.user_name);
-                unsafe {
-                    let _ = SetWindowTextW(ctx.onboarding_edit_hwnd, PCWSTR(w_name.as_ptr()));
-                }
+                (ctx.onboarding_edit_hwnd, wide(&ctx.state.user_name))
+            };
+            unsafe {
+                let _ = SetWindowTextW(onboarding_edit, PCWSTR(w_name.as_ptr()));
             }
             sync_child_controls(hwnd, ctx_rc);
             unsafe {
@@ -913,19 +947,25 @@ fn handle_hit_action(hwnd: HWND, ctx_rc: &SharedCtx, action: HitAction) {
             }
         }
         HitAction::SendPrompt => {
-            let (text, img, session_id, cmd_tx) = {
+            // Never hold RefCell borrow across read_edit_text / clear_edit_text (SetWindowTextW
+            // synchronously dispatches WM_CTLCOLOREDIT / WM_PAINT on the same thread).
+            let edit_hwnd = match ctx_rc.try_borrow() {
+                Ok(c) => c.edit_hwnd,
+                Err(_) => return,
+            };
+            let text = read_edit_text(edit_hwnd);
+            let (img, session_id, cmd_tx) = {
                 let mut ctx = ctx_rc.borrow_mut();
-                let text = read_edit_text(ctx.edit_hwnd);
-                let img = ctx.state.pending_image.take();
-                if text.trim().is_empty() && img.is_none() {
+                if text.trim().is_empty() && ctx.state.pending_image.is_none() {
                     return;
                 }
-                clear_edit_text(ctx.edit_hwnd);
+                let img = ctx.state.pending_image.take();
                 let id = ctx.state.next_bubble_id;
                 ctx.state.next_bubble_id += 1;
                 ctx.state.push_bubble(ChatBubble::new_user(id, text.clone(), img.clone()));
-                (text, img, ctx.state.session_id.clone(), ctx.cmd_tx.clone())
+                (img, ctx.state.session_id.clone(), ctx.cmd_tx.clone())
             };
+            clear_edit_text(edit_hwnd);
             let _ = cmd_tx.send(UiCommand::SendPrompt {
                 session_id,
                 text,
@@ -936,13 +976,18 @@ fn handle_hit_action(hwnd: HWND, ctx_rc: &SharedCtx, action: HitAction) {
             }
         }
         HitAction::CopyCode { bubble_id, block_idx } => {
-            let mut ctx = ctx_rc.borrow_mut();
-            if let Some(code) = ctx.state.find_code_block(bubble_id, block_idx).map(str::to_string)
-            {
+            let code = {
+                let mut ctx = ctx_rc.borrow_mut();
+                let found = ctx.state.find_code_block(bubble_id, block_idx).map(str::to_string);
+                if found.is_some() {
+                    ctx.state.toast_level = "INFO".to_string();
+                    ctx.state.toast_message =
+                        Some("Kode disalin ke Clipboard (indentasi 100% utuh).".to_string());
+                }
+                found
+            };
+            if let Some(code) = code {
                 copy_text_to_clipboard(hwnd, &code);
-                ctx.state.toast_level = "INFO".to_string();
-                ctx.state.toast_message =
-                    Some("Kode disalin ke Clipboard (indentasi 100% utuh).".to_string());
                 unsafe {
                     let _ = InvalidateRect(hwnd, None, false);
                 }
@@ -1074,8 +1119,8 @@ fn handle_hit_action(hwnd: HWND, ctx_rc: &SharedCtx, action: HitAction) {
     }
 }
 
-fn drain_engine_events(ctx_rc: &SharedCtx) -> (bool, bool) {
-    let mut ctx = ctx_rc.borrow_mut();
+fn drain_engine_events(ctx_rc: &SharedCtx) -> Option<(bool, bool)> {
+    let mut ctx = ctx_rc.try_borrow_mut().ok()?;
     let mut need_layout = false;
 
     while let Ok(ev) = ctx.event_rx.try_recv() {
@@ -1258,7 +1303,7 @@ fn drain_engine_events(ctx_rc: &SharedCtx) -> (bool, bool) {
         }
     }
 
-    (need_layout, ctx.state.training_in_progress)
+    Some((need_layout, ctx.state.training_in_progress))
 }
 
 fn read_edit_text(edit: HWND) -> String {
@@ -1303,6 +1348,9 @@ fn copy_text_to_clipboard(hwnd: HWND, text: &str) {
 }
 
 fn try_paste_clipboard_image(hwnd: HWND, ctx_rc: &SharedCtx) -> bool {
+    let mut pasted_path: Option<PathBuf> = None;
+    let mut saw_dib = false;
+
     unsafe {
         if IsClipboardFormatAvailable(CF_HDROP_ID).is_ok() && OpenClipboard(hwnd).is_ok() {
             if let Ok(handle) = GetClipboardData(CF_HDROP_ID) {
@@ -1312,25 +1360,38 @@ fn try_paste_clipboard_image(hwnd: HWND, ctx_rc: &SharedCtx) -> bool {
                 if len > 0 {
                     let path = PathBuf::from(String::from_utf16_lossy(&buf[..len as usize]));
                     if is_supported_image(&path) {
-                        ctx_rc.borrow_mut().state.pending_image = Some(path);
-                        let _ = CloseClipboard();
-                        let _ = InvalidateRect(hwnd, None, false);
-                        return true;
+                        pasted_path = Some(path);
                     }
                 }
             }
             let _ = CloseClipboard();
         }
-        if IsClipboardFormatAvailable(CF_DIB_ID).is_ok() {
-            let mut ctx = ctx_rc.borrow_mut();
+        if pasted_path.is_none() && IsClipboardFormatAvailable(CF_DIB_ID).is_ok() {
+            saw_dib = true;
+        }
+    }
+
+    if let Some(path) = pasted_path {
+        if let Ok(mut ctx) = ctx_rc.try_borrow_mut() {
+            ctx.state.pending_image = Some(path);
+        }
+        unsafe {
+            let _ = InvalidateRect(hwnd, None, false);
+        }
+        return true;
+    }
+    if saw_dib {
+        if let Ok(mut ctx) = ctx_rc.try_borrow_mut() {
             ctx.state.toast_level = "WARN".to_string();
             ctx.state.toast_message = Some(
                 "Screenshot clipboard terdeteksi (simpan sebagai PNG atau drag-drop untuk mengirim)."
                     .to_string(),
             );
-            let _ = InvalidateRect(hwnd, None, false);
-            return true;
         }
+        unsafe {
+            let _ = InvalidateRect(hwnd, None, false);
+        }
+        return true;
     }
     false
 }
@@ -1394,4 +1455,26 @@ fn is_supported_image(path: &std::path::Path) -> bool {
             .as_deref(),
         Some("png" | "jpg" | "jpeg" | "webp")
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_send_prompt_reentrant_refcell_never_panics() {
+        let cell = Rc::new(RefCell::new(AppState::new(PathBuf::from("."))));
+        // Simulate Win32 re-entrant WM_CTLCOLOREDIT / WM_PAINT firing while no borrow is held
+        let simulate_win32_callback = |c: &Rc<RefCell<AppState>>| {
+            assert!(c.try_borrow().is_ok());
+            assert!(c.try_borrow_mut().is_ok());
+        };
+        simulate_win32_callback(&cell);
+        {
+            let mut st = cell.borrow_mut();
+            st.push_bubble(ChatBubble::new_user(1, "hello".to_string(), None));
+        }
+        simulate_win32_callback(&cell);
+        assert_eq!(cell.borrow().bubbles.len(), 1);
+    }
 }

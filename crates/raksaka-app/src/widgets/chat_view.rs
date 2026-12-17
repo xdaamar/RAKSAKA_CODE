@@ -1,12 +1,15 @@
 use raksaka_core::events::{AuditStatus, ToolApprovalCard};
 use windows::Win32::Foundation::RECT;
-use windows::Win32::Graphics::Gdi::{IntersectClipRect, RestoreDC, SaveDC, HDC};
+use windows::Win32::Graphics::Gdi::{
+    IntersectClipRect, RestoreDC, SaveDC, DT_LEFT, DT_NOPREFIX, DT_PATH_ELLIPSIS, DT_SINGLELINE,
+    DT_VCENTER, HDC,
+};
 
 use crate::app_state::{AppState, BubbleBlock, BubbleRole, ChatBubble, HitAction, HitTarget};
 use crate::theme::{banner_target_rect, colors, ThemeResources};
 use crate::widgets::{
-    draw_button, draw_card, draw_text_centered, draw_text_line, draw_text_wrapped,
-    measure_button_width, measure_text_wrapped,
+    draw_button, draw_card, draw_text_centered, draw_text_line, draw_text_line_flags,
+    draw_text_wrapped, measure_button_width, measure_text_wrapped,
 };
 
 pub fn draw_chat_viewport(
@@ -123,25 +126,50 @@ fn draw_empty_home_state(
         y = target.bottom + 10;
     }
 
-    // 2. Personalized greeting + Verified Grey/Blue Status Badge
-    let greeting = format!(
-        "Halo, {}! Workspace aktif: {}",
-        state.user_name,
-        state.workspace_path.display()
-    );
+    // 2. Personalized greeting + Clickable OpenCode-style Workspace Switcher + Verified Badge
+    let greeting = format!("Halo, {}!", state.user_name);
     draw_text_centered(
         hdc,
         &RECT {
             left: viewport.left + 20,
             top: y,
             right: viewport.right - 20,
-            bottom: y + 24,
+            bottom: y + 22,
         },
         &greeting,
         theme.font_ui_bold,
         colors::TEXT_PRIMARY,
     );
-    y += 28;
+    y += 26;
+
+    let ws_lbl = format!("📁 Workspace: {} · Ganti ▾", state.workspace_path.display());
+    let ws_w = measure_button_width(hdc, theme.font_ui_small, &ws_lbl, 12).min((vp_w - 40).max(200));
+    let ws_x = viewport.left + ((vp_w - ws_w) / 2).max(16);
+    let ws_rect = RECT {
+        left: ws_x,
+        top: y,
+        right: ws_x + ws_w,
+        bottom: y + 26,
+    };
+    draw_card(hdc, &ws_rect, theme.brush_card, theme.brush_border);
+    draw_text_line_flags(
+        hdc,
+        &RECT {
+            left: ws_rect.left + 10,
+            top: ws_rect.top,
+            right: ws_rect.right - 10,
+            bottom: ws_rect.bottom,
+        },
+        &ws_lbl,
+        theme.font_ui_small,
+        colors::INLINE_CODE,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_PATH_ELLIPSIS | DT_NOPREFIX,
+    );
+    chrome_hits.push(HitTarget {
+        rect: ws_rect,
+        action: HitAction::PickWorkspaceFolder,
+    });
+    y += 32;
 
     let badge_lbl = if state.active_is_trained {
         format!("Model terkalibrasi & siap digunakan ({})", state.model_name)

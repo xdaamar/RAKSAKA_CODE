@@ -570,9 +570,22 @@ impl AgentEngine {
                 let _ = self
                     .memory
                     .set_setting("workspace_path", &path.to_string_lossy());
+                let _ = self
+                    .event_tx
+                    .send(EngineEvent::ProfileLoaded {
+                        user_name: self.user_name.clone(),
+                        workspace_path: self.config.workspace_root.clone(),
+                        base_model: self.config.base_model.clone(),
+                        calibrated_model: self.config.model_name.clone(),
+                        needs_calibration: !self.active_is_trained,
+                    })
+                    .await;
                 self.emit_toast(
                     "INFO",
-                    &format!("Workspace switched to {}", path.display()),
+                    &format!(
+                        "Workspace aktif diubah ke: {}",
+                        self.config.workspace_root.display()
+                    ),
                 )
                 .await;
             }

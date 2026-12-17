@@ -64,7 +64,7 @@ pub fn draw_header(
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("workspace");
-    let ws_label = format!("📁 {folder_name}");
+    let ws_label = format!("📁 {folder_name} ▾");
     let ws_w = measure_button_width(hdc, theme.font_ui_small, &ws_label, 10).min(180);
     let ws_rect = RECT {
         left: x + 4,

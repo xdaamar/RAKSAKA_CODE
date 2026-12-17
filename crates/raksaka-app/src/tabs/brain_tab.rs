@@ -43,19 +43,37 @@ pub fn draw_brain_tab(
         false,
     );
 
+    let chg_lbl = "Ganti Folder";
+    let chg_w = measure_button_width(hdc, theme.font_ui_small, chg_lbl, 8);
     let ws_line = format!("Workspace aktif: {}", state.workspace_path.display());
     draw_text_line(
         hdc,
         &RECT {
             left: cal_rect.left + 12,
             top: cal_rect.top + 30,
-            right: cal_rect.right - 12,
+            right: cal_rect.right - chg_w - 20,
             bottom: cal_rect.top + 48,
         },
         &ws_line,
         theme.font_ui_small,
         colors::INLINE_CODE,
         false,
+    );
+    draw_button(
+        hdc,
+        RECT {
+            left: cal_rect.right - chg_w - 12,
+            top: cal_rect.top + 28,
+            right: cal_rect.right - 12,
+            bottom: cal_rect.top + 49,
+        },
+        chg_lbl,
+        theme.brush_bg,
+        theme.brush_border,
+        colors::INLINE_CODE,
+        theme,
+        HitAction::PickWorkspaceFolder,
+        hits,
     );
 
     let cal_msg = state.calibration_status.as_deref().unwrap_or(
