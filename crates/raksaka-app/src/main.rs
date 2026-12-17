@@ -51,13 +51,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     GetClientRect, GetMessageW, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW,
     LoadCursorW, LoadIconW, MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage,
-    RegisterClassExW, SendMessageW, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
-    TranslateMessage, CW_USEDEFAULT, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, GWLP_USERDATA,
-    GWLP_WNDPROC, IDC_ARROW, IDYES, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_YESNO, MSG, SW_HIDE,
-    SW_SHOW, WM_APP, WM_CHAR,
-    WM_CLOSE, WM_CREATE, WM_CTLCOLOREDIT, WM_DESTROY, WM_DROPFILES, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_PAINT, WM_SETFONT, WM_SIZE, WNDCLASSEXW, WNDPROC,
-    WS_BORDER, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE, WS_VSCROLL,
+    RegisterClassExW, SendMessageW, SetTimer, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
+    TranslateMessage, KillTimer, CW_USEDEFAULT, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE,
+    GWLP_USERDATA, GWLP_WNDPROC, IDC_ARROW, IDYES, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_YESNO,
+    MSG, SW_HIDE, SW_SHOW, WM_APP, WM_CHAR, WM_CLOSE, WM_CREATE, WM_CTLCOLOREDIT, WM_DESTROY,
+    WM_DROPFILES, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_PAINT, WM_SETFONT,
+    WM_SIZE, WM_TIMER, WNDCLASSEXW, WNDPROC, WS_BORDER, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    WS_VSCROLL,
 };
 
 use app_state::{ActiveTab, AppState, ChatBubble, HitAction};
@@ -71,6 +71,7 @@ use theme::{colors, wide, ThemeResources};
 use widgets::status_strip::draw_header;
 
 const WM_APP_ENGINE_EVENT: u32 = WM_APP + 1;
+const IDT_ANIM_TIMER: usize = 1;
 const CF_UNICODETEXT_ID: u32 = 13;
 const CF_DIB_ID: u32 = 8;
 const CF_HDROP_ID: u32 = 15;
@@ -550,14 +551,34 @@ unsafe extern "system" fn main_wnd_proc(
             LRESULT(0)
         }
         WM_APP_ENGINE_EVENT => {
-            let need_layout = drain_engine_events(&ctx_rc);
+            let (need_layout, anim_active) = drain_engine_events(&ctx_rc);
             if need_layout {
                 sync_child_controls(hwnd, &ctx_rc);
+            }
+            if anim_active {
+                let _ = SetTimer(hwnd, IDT_ANIM_TIMER, 350, None);
+            } else {
+                let _ = KillTimer(hwnd, IDT_ANIM_TIMER);
             }
             let _ = InvalidateRect(hwnd, None, false);
             LRESULT(0)
         }
+        WM_TIMER => {
+            if wparam.0 == IDT_ANIM_TIMER {
+                let mut ctx = ctx_rc.borrow_mut();
+                if ctx.state.training_in_progress {
+                    ctx.state.training_anim_frame = (ctx.state.training_anim_frame + 1) % 4;
+                    drop(ctx);
+                    let _ = InvalidateRect(hwnd, None, false);
+                } else {
+                    drop(ctx);
+                    let _ = KillTimer(hwnd, IDT_ANIM_TIMER);
+                }
+            }
+            LRESULT(0)
+        }
         WM_CLOSE => {
+            let _ = KillTimer(hwnd, IDT_ANIM_TIMER);
             {
                 let ctx = ctx_rc.borrow();
                 let _ = ctx.cmd_tx.send(UiCommand::PauseForBreak {
@@ -1006,7 +1027,8 @@ fn handle_hit_action(hwnd: HWND, ctx_rc: &SharedCtx, action: HitAction) {
                 });
             ctx.state.training_in_progress = true;
             ctx.state.training_percent = 5;
-            ctx.state.training_stage = "Memulai pipeline training...".to_string();
+            ctx.state.training_anim_frame = 0;
+            ctx.state.training_stage = "Memulai pipeline training".to_string();
             ctx.state.training_logs.clear();
             let _ = ctx.cmd_tx.send(UiCommand::StartModelTraining {
                 base_model,
@@ -1014,6 +1036,7 @@ fn handle_hit_action(hwnd: HWND, ctx_rc: &SharedCtx, action: HitAction) {
                 endpoint,
             });
             unsafe {
+                let _ = SetTimer(hwnd, IDT_ANIM_TIMER, 350, None);
                 let _ = InvalidateRect(hwnd, None, false);
             }
         }
@@ -1051,7 +1074,7 @@ fn handle_hit_action(hwnd: HWND, ctx_rc: &SharedCtx, action: HitAction) {
     }
 }
 
-fn drain_engine_events(ctx_rc: &SharedCtx) -> bool {
+fn drain_engine_events(ctx_rc: &SharedCtx) -> (bool, bool) {
     let mut ctx = ctx_rc.borrow_mut();
     let mut need_layout = false;
 
@@ -1191,21 +1214,34 @@ fn drain_engine_events(ctx_rc: &SharedCtx) -> bool {
                 }
             }
             EngineEvent::TrainingProgress {
+                base_model,
                 percent,
                 stage,
                 log_line,
                 finished,
                 success,
-                ..
             } => {
                 ctx.state.training_percent = percent;
-                ctx.state.training_stage = stage;
-                ctx.state.push_training_log(log_line);
+                ctx.state.training_stage = stage.clone();
+                ctx.state.push_training_log(log_line.clone());
                 if finished {
                     ctx.state.training_in_progress = false;
                     ctx.state.calibration_failed = !success;
                     ctx.state.toast_level = if success { "INFO" } else { "ERROR" }.to_string();
                     ctx.state.toast_message = Some(ctx.state.training_stage.clone());
+                    let has_final = log_line.contains("[SELESAI") || log_line.contains("[GAGAL");
+                    if !has_final {
+                        let final_msg = if success {
+                            format!(
+                                "[SELESAI ✓] Training & kalibrasi model '{base_model}' selesai 100%! Centang biru aktif, siap dipakai di Workspace."
+                            )
+                        } else {
+                            format!("[GAGAL ✗] Training '{base_model}' berhenti: {stage}")
+                        };
+                        ctx.state.push_training_log(final_msg);
+                    }
+                } else {
+                    ctx.state.training_in_progress = true;
                 }
             }
             EngineEvent::ProcessAdvisorUpdated {
@@ -1222,7 +1258,7 @@ fn drain_engine_events(ctx_rc: &SharedCtx) -> bool {
         }
     }
 
-    need_layout
+    (need_layout, ctx.state.training_in_progress)
 }
 
 fn read_edit_text(edit: HWND) -> String {

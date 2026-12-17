@@ -274,6 +274,7 @@ pub struct AppState {
     pub training_in_progress: bool,
     pub training_percent: u8,
     pub training_stage: String,
+    pub training_anim_frame: u8,
     pub training_logs: VecDeque<String>,
 
     pub heavy_processes: Vec<HeavyProcessEntry>,
@@ -346,6 +347,7 @@ impl AppState {
             training_in_progress: false,
             training_percent: 0,
             training_stage: "Siap Training".to_string(),
+            training_anim_frame: 0,
             training_logs: VecDeque::with_capacity(120),
 
             heavy_processes: Vec::new(),
@@ -372,13 +374,21 @@ impl AppState {
     }
 
     pub fn push_training_log(&mut self, line: String) {
-        if line.trim().is_empty() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
             return;
         }
         if self.training_logs.len() >= 120 {
             self.training_logs.pop_front();
         }
-        self.training_logs.push_back(line);
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() % 86400)
+            .unwrap_or(0);
+        let h = secs / 3600;
+        let m = (secs % 3600) / 60;
+        let s = secs % 60;
+        self.training_logs.push_back(format!("[{h:02}:{m:02}:{s:02}] {trimmed}"));
     }
 
     pub fn push_hardware(&mut self, snap: HardwareSnapshot) {

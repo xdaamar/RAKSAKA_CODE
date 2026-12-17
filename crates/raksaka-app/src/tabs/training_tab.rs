@@ -422,6 +422,17 @@ pub fn draw_training_tab(
         hits,
     );
 
+    let dots = if state.training_in_progress {
+        match state.training_anim_frame % 4 {
+            0 => "",
+            1 => ".",
+            2 => "..",
+            _ => "...",
+        }
+    } else {
+        ""
+    };
+
     draw_btop_segmented_bar(
         hdc,
         RECT {
@@ -431,7 +442,7 @@ pub fn draw_training_tab(
             bottom: train_rect.top + 72,
         },
         "PROGRESS",
-        &format!("{}% · {}", state.training_percent, state.training_stage),
+        &format!("{}% · {}{}", state.training_percent, state.training_stage, dots),
         state.training_percent as f32 / 100.0,
         theme,
     );
@@ -446,10 +457,34 @@ pub fn draw_training_tab(
 
     let mut ly = log_box.top + 8;
     let row_h = 18;
+    if state.training_in_progress && ly + row_h <= log_box.bottom - 6 {
+        draw_text_line_flags(
+            hdc,
+            &RECT {
+                left: log_box.left + 8,
+                top: ly,
+                right: log_box.right - 8,
+                bottom: ly + row_h,
+            },
+            &format!("⏳ Sedang memproses ({}){}", state.training_stage, dots),
+            theme.font_code,
+            colors::ACCENT_YELLOW,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+        );
+        ly += row_h;
+    }
+
     for line in state.training_logs.iter().rev() {
         if ly + row_h > log_box.bottom - 6 {
             break;
         }
+        let line_color = if line.contains("[SELESAI") {
+            colors::ACCENT_GREEN
+        } else if line.contains("[GAGAL") || line.contains("ERROR") {
+            colors::ACCENT_RED
+        } else {
+            colors::TEXT_PRIMARY
+        };
         draw_text_line_flags(
             hdc,
             &RECT {
@@ -460,7 +495,7 @@ pub fn draw_training_tab(
             },
             line,
             theme.font_code,
-            colors::INLINE_CODE,
+            line_color,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
         );
         ly += row_h;
