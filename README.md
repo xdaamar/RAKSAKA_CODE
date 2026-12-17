@@ -51,12 +51,13 @@ Instead of wrapping a Chromium browser via Electron, Tauri, or WebView2, `raksak
 
 ## Key Features
 
-- **1-Click Brain Baking (`POST /api/create`):** Compiles `rules/builtin_core.md` directly into `raksaka-qwen3.5:9b` with `0 MB` disk weight duplication and `0ms` KV-cached `Index-0` prefix, verified by `SkillAuditVerifier`.
+- **4-Tab Native Win32 UI:** Clean, zero-clipping Dark Slate interface across **Workspace**, **Models & Training**, **Monitor** (Kali/`btop`-style segmented gauges & sparklines), and **Skills & Info** (`Ctrl+1`–`Ctrl+4`).
+- **Multi-Provider Auto-Detect & Pre-Prompt Model Picker:** Automatically probes local **Ollama**, **LM Studio**, and **llama.cpp / Jan** endpoints with RAM-fit estimation (`Optimal` / `Tight` / `Risk OOM`) and a Workspace model selector popover.
+- **5-Stage Training Console & Verified Grey/Blue Badges:** Compiles `rules/builtin_core.md` into `raksaka-*` via `POST /api/create` (or OpenAI-compatible profile calibration) with live `0%–100%` stage logs and anti-aliased **Grey** (uncalibrated/stale) → **Blue** (verified) seal badges.
+- **System Stability & Process RAM Advisor:** Scans heavy non-OS user processes (`>= 80 MB`) with safe `WM_CLOSE` or confirmed termination to free RAM headroom before loading local 9B models, paired with 3-tier thermal/RAM Guardian and **Pause / Break / Unload (`keep_alive=0`)**.
 - **Hideable Thinking & Clean Plaintext Streaming:** `ThinkStreamInterceptor` collapses `<think>` / `message.thinking` into a toggleable summary pill by default; `MdToPlainStreamFormatter` (64-byte lookahead) converts raw Markdown into clean plaintext with isolated monospace code boxes and 1-click copy.
 - **Vision Pipeline + `[WARN][VISION]` Logging:** Pre-flight `/api/show` capability probe rejects text-only models with an explicit `[WARN][VISION]` log, resizes images to `<= 1024px`, and immediately `drop()`s base64 buffers after dispatch.
-- **Non-Aggressive Thermal & RAM Guardian:** 3-tier thermal sensing (WMI ACPI → LibreHardwareMonitor → Load/Clock proxy) with sustained hysteresis windows, plus **Pause / Break → Unload Model (`keep_alive=0`) → Seamless Resume** with idempotency guards.
 - **9 MECE Skills + Dynamic Router (`< 2 ms`):** Deterministic + SQLite FTS5 BM25 skill router enforcing `<= 2` active skills and `<= 6` tools per turn, with automatic fallback to embedded default skills when running standalone.
-- **Clean Offline Guidance:** If Ollama is stopped or the model is not pulled yet, Workspace chat displays clear setup guidance instead of failing silently.
 
 ---
 
@@ -112,11 +113,19 @@ cargo build --release -p raksaka-app
 
 The compiled executable is output at `target\release\raksaka.exe` and can be copied anywhere on any Windows 10/11 x64 machine without VC++ Redistributable or external `skills/` folders.
 
-### 3. First-Run Calibration
+### 3. Build Windows Installer & Portable ZIP
 
-1. Double-click `raksaka.exe` (launches directly into the Dark Slate Win32 GUI with zero console window).
-2. Click **[1-Click Calibrate & Bake Brain]** in Tab 1 (or Tab 3) to compile `raksaka-qwen3.5:9b` via Ollama `/api/create` and run the 3-second smoke test.
-3. Open a workspace folder and start coding or auditing.
+Run the release packager to produce `dist\RaksakaCode-Portable-1.0.0-x64.zip`, `dist\RaksakaCode-Setup-1.0.0-x64.exe` (via [Inno Setup 6](https://jrsoftware.org/isinfo.php) if installed), and `dist\SHA256SUMS.txt`:
+
+```powershell
+.\scripts\build_release.ps1 -Version 1.0.0
+```
+
+### 4. First-Run Onboarding & Calibration
+
+1. Launch `raksaka.exe` (double-click, zero console window) and complete the first-launch setup card (your display name + workspace folder).
+2. Open **Models & Training** (`Ctrl+2`) — or click the model selector pill in **Workspace** — to review detected Ollama / LM Studio / llama.cpp models, free RAM with the **Process RAM Advisor**, and click **[Mulai Training & Kalibrasi]** to flip the badge from **Grey** to **Blue Verified**.
+3. Start coding or auditing your workspace!
 
 ---
 
@@ -125,17 +134,21 @@ The compiled executable is output at `target\release\raksaka.exe` and can be cop
 ```text
 RAKSAKA_CODE/
 ├── .cargo/config.toml          # Static CRT (+crt-static) for zero-dep Windows portability
+├── .github/workflows/          # GitHub Actions release workflow (Windows x64)
 ├── Cargo.toml                  # Workspace manifest + release LTO/strip profile
-├── assets/                     # Transparent crab logo, wordmark banner, and app icon
+├── LICENSE                     # MIT License
+├── assets/                     # Transparent crab logo, banner, app icon, verified seals
 ├── config/default_config.toml  # Reference hardware, Ollama, UI & safety defaults
+├── installer/raksaka_setup.iss # Inno Setup 6 per-user Windows installer script
 ├── rules/builtin_core.md       # Baked Global Constitution (Index-0 KV-cached)
+├── scripts/build_release.ps1   # Portable ZIP + Setup EXE + SHA256SUMS packager
 ├── skills/<id>/SKILL.md        # 9 MECE Micro-Skills (embedded into binary at compile time)
 └── crates/
     ├── raksaka-app/            # Native Win32 GUI binary (#![windows_subsystem = "windows"])
     ├── raksaka-core/           # Orchestrator, lifecycle state machine, skill audit, budgeter
-    ├── raksaka-skills/         # 1-Click Baker, Micro-SKILL parser, hybrid BM25 router, CLI probe
-    ├── raksaka-llm/            # Ollama client, vision pipeline, JSON repair, env checker
-    ├── raksaka-guard/          # RAM/Pagefile/Thermal telemetry, hysteresis, orphan reaper
-    ├── raksaka-memory/         # SQLite WAL + FTS5 store, checkpoints, undo snapshots, lessons
+    ├── raksaka-skills/         # 5-stage Baker, Micro-SKILL parser, hybrid BM25 router, CLI probe
+    ├── raksaka-llm/            # Multi-provider discovery, Ollama/OpenAI-compat client, vision
+    ├── raksaka-guard/          # RAM/Pagefile/Thermal telemetry, hysteresis, process advisor
+    ├── raksaka-memory/         # SQLite WAL + FTS5 store, calibration registry, undo snapshots
     └── raksaka-tools/          # SafetyGate, atomic patcher, Tree-sitter reader, search, shell
 ```
