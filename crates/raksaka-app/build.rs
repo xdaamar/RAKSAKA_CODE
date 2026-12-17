@@ -7,7 +7,11 @@ fn main() {
         let mut res = winres::WindowsResource::new();
         res.set_icon("../../assets/icon.ico");
         res.set("ProductName", "Raksaka Code");
-        res.set("FileDescription", "Raksaka Code — Local-First AI Coding & Security Agent");
+        res.set("FileDescription", "Local-First AI Coding & Defensive Security Agent");
+        res.set("FileVersion", "1.0.0");
+        res.set("ProductVersion", "1.0.0");
+        res.set("OriginalFilename", "raksaka.exe");
+        res.set("CompanyName", "Raksaka Code");
         res.set("LegalCopyright", "MIT License");
         res.set_manifest(
             r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0" xmlns:asmv3="urn:schemas-microsoft-com:asm.v3">

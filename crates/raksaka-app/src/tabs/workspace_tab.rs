@@ -1,8 +1,10 @@
 use raksaka_core::events::{AgentLifecycleState, PaceMode};
 use windows::Win32::Foundation::RECT;
-use windows::Win32::Graphics::Gdi::{DT_LEFT, DT_NOPREFIX, DT_PATH_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, HDC};
+use windows::Win32::Graphics::Gdi::{
+    DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_PATH_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, HDC,
+};
 
-use crate::app_state::{AppState, HitAction, HitTarget};
+use crate::app_state::{ActiveTab, AppState, HitAction, HitTarget};
 use crate::theme::{banner_target_rect, colors, ThemeResources};
 use crate::widgets::chat_view::draw_chat_viewport;
 use crate::widgets::status_strip::HEADER_TOTAL_HEIGHT;
@@ -212,6 +214,46 @@ pub fn draw_workspace_tab(
         HitAction::UndoTurn,
         chrome_hits,
     );
+    lx += undo_w + 8;
+
+    // Clickable Model Selector Pill with Verified Grey/Blue Icon
+    let model_lbl = format!("{} ({}) ▾", state.model_name, state.active_provider);
+    let model_w = (measure_button_width(hdc, theme.font_ui_small, &model_lbl, 10) + 22).min(280);
+    let model_rect = RECT {
+        left: lx,
+        top: bar_y,
+        right: lx + model_w,
+        bottom: bar_y + bar_h,
+    };
+    draw_card(
+        hdc,
+        &model_rect,
+        theme.brush_card,
+        if state.model_picker_open { theme.brush_blue } else { theme.brush_border },
+    );
+    let badge_w = theme.draw_verified_badge(
+        hdc,
+        model_rect.left + 6,
+        model_rect.top + 5,
+        state.active_is_trained,
+    );
+    draw_text_line_flags(
+        hdc,
+        &RECT {
+            left: model_rect.left + 10 + badge_w,
+            top: model_rect.top,
+            right: model_rect.right - 6,
+            bottom: model_rect.bottom,
+        },
+        &model_lbl,
+        theme.font_ui_small,
+        colors::TEXT_PRIMARY,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+    );
+    chrome_hits.push(HitTarget {
+        rect: model_rect,
+        action: HitAction::ToggleModelPicker,
+    });
 
     // Right-aligned context-aware primary controls
     let mut rx = comp_card.right - 12;
@@ -274,6 +316,109 @@ pub fn draw_workspace_tab(
             chrome_hits,
         );
     }
+
+    if state.model_picker_open {
+        draw_model_picker_popover(hdc, comp_card, state, theme, chrome_hits);
+    }
+}
+
+fn draw_model_picker_popover(
+    hdc: HDC,
+    comp_card: RECT,
+    state: &AppState,
+    theme: &ThemeResources,
+    chrome_hits: &mut Vec<HitTarget>,
+) {
+    let pop_w = (comp_card.right - comp_card.left).min(520);
+    let rows = state.discovered_models.len().clamp(1, 6) as i32;
+    let pop_h = 44 + rows * 34 + 38;
+    let pop = RECT {
+        left: comp_card.left + 12,
+        top: (comp_card.top - pop_h - 6).max(HEADER_TOTAL_HEIGHT + 8),
+        right: comp_card.left + 12 + pop_w,
+        bottom: comp_card.top - 6,
+    };
+    draw_card(hdc, &pop, theme.brush_card, theme.brush_blue);
+
+    let ref_lbl = "Refresh";
+    let ref_w = measure_button_width(hdc, theme.font_ui_small, ref_lbl, 10);
+    draw_text_line(
+        hdc,
+        &RECT { left: pop.left + 12, top: pop.top + 8, right: pop.right - ref_w - 18, bottom: pop.top + 28 },
+        "Pilih Model Lokal Aktif",
+        theme.font_ui_bold,
+        colors::TEXT_PRIMARY,
+        false,
+    );
+    draw_button(
+        hdc,
+        RECT { left: pop.right - ref_w - 10, top: pop.top + 6, right: pop.right - 10, bottom: pop.top + 30 },
+        ref_lbl,
+        theme.brush_bg,
+        theme.brush_border,
+        colors::ACCENT_BLUE,
+        theme,
+        HitAction::RefreshModels,
+        chrome_hits,
+    );
+
+    let mut ry = pop.top + 38;
+    if state.discovered_models.is_empty() {
+        draw_text_line(
+            hdc,
+            &RECT { left: pop.left + 12, top: ry, right: pop.right - 12, bottom: ry + 26 },
+            "Belum ada model terdeteksi. Klik [Refresh].",
+            theme.font_ui_small,
+            colors::TEXT_SECONDARY,
+            true,
+        );
+    } else {
+        for (idx, m) in state.discovered_models.iter().take(6).enumerate() {
+            let row = RECT { left: pop.left + 10, top: ry, right: pop.right - 10, bottom: ry + 30 };
+            let is_active = m.id == state.base_model && m.provider == state.active_provider;
+            draw_card(
+                hdc,
+                &row,
+                theme.brush_bg,
+                if is_active { theme.brush_green } else { theme.brush_border },
+            );
+            let bw = theme.draw_verified_badge(hdc, row.left + 8, row.top + 7, m.is_trained);
+            let size_str = m.size_gb.map(|g| format!("{g:.1}GB")).unwrap_or_else(|| "?GB".to_string());
+            let label = format!("{}  ·  {}  ·  {}  ·  {}", m.id, m.provider, size_str, m.ram_fit);
+            draw_text_line_flags(
+                hdc,
+                &RECT { left: row.left + 14 + bw, top: row.top, right: row.right - 8, bottom: row.bottom },
+                &label,
+                theme.font_ui_small,
+                if is_active { colors::ACCENT_GREEN } else { colors::TEXT_PRIMARY },
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+            );
+            chrome_hits.push(HitTarget {
+                rect: row,
+                action: HitAction::SelectModel(idx),
+            });
+            ry += 34;
+        }
+    }
+
+    let trn_lbl = "Buka Models & Training →";
+    let trn_w = measure_button_width(hdc, theme.font_ui_small, trn_lbl, 12);
+    draw_button(
+        hdc,
+        RECT {
+            left: pop.right - trn_w - 10,
+            top: pop.bottom - 32,
+            right: pop.right - 10,
+            bottom: pop.bottom - 6,
+        },
+        trn_lbl,
+        theme.brush_bg,
+        theme.brush_blue,
+        colors::ACCENT_BLUE,
+        theme,
+        HitAction::SelectTab(ActiveTab::Training),
+        chrome_hits,
+    );
 }
 
 fn draw_onboarding_screen(

@@ -1,8 +1,13 @@
 use windows::Win32::Foundation::RECT;
-use windows::Win32::Graphics::Gdi::{FillRect, LineTo, MoveToEx, SelectObject, HDC, HPEN};
+use windows::Win32::Graphics::Gdi::{
+    FillRect, LineTo, MoveToEx, SelectObject, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT,
+    DT_SINGLELINE, DT_VCENTER, HDC, HPEN,
+};
 
 use crate::theme::{colors, ThemeResources};
-use crate::widgets::{draw_card, draw_text_line};
+use crate::widgets::{
+    draw_card, draw_text_line, draw_text_line_flags, measure_button_width,
+};
 
 /// Draw a Kali/`btop`-style segmented vertical-block progress bar.
 pub fn draw_btop_segmented_bar(
@@ -16,19 +21,23 @@ pub fn draw_btop_segmented_bar(
     draw_card(hdc, &rect, theme.brush_bg, theme.brush_border);
 
     let clamped = ratio.clamp(0.0, 1.0);
+    let inner_total_w = (rect.right - rect.left - 16).max(60);
+    let measured_lbl = measure_button_width(hdc, theme.font_ui_small, label, 0);
+    let lbl_w = measured_lbl.min((inner_total_w * 42) / 100);
+
     let label_rect = RECT {
         left: rect.left + 8,
         top: rect.top + 2,
-        right: rect.left + 130,
-        bottom: rect.top + 20,
+        right: rect.left + 8 + lbl_w,
+        bottom: rect.top + 22,
     };
-    draw_text_line(
+    draw_text_line_flags(
         hdc,
         &label_rect,
         label,
         theme.font_ui_small,
         colors::TEXT_SECONDARY,
-        false,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
     );
 
     let val_color = if clamped >= 0.85 {
@@ -39,17 +48,24 @@ pub fn draw_btop_segmented_bar(
         colors::ACCENT_GREEN
     };
     let val_rect = RECT {
-        left: rect.left + 132,
+        left: label_rect.right + 6,
         top: rect.top + 2,
         right: rect.right - 8,
-        bottom: rect.top + 20,
+        bottom: rect.top + 22,
     };
-    draw_text_line(hdc, &val_rect, value_text, theme.font_code, val_color, false);
+    draw_text_line_flags(
+        hdc,
+        &val_rect,
+        value_text,
+        theme.font_code,
+        val_color,
+        DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+    );
 
     // Segmented neon blocks track
     let track = RECT {
         left: rect.left + 8,
-        top: rect.top + 22,
+        top: rect.top + 24,
         right: rect.right - 8,
         bottom: rect.bottom - 5,
     };

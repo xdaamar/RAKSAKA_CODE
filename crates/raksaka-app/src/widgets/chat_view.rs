@@ -123,7 +123,7 @@ fn draw_empty_home_state(
         y = target.bottom + 10;
     }
 
-    // 2. Personalized greeting
+    // 2. Personalized greeting + Verified Grey/Blue Status Badge
     let greeting = format!(
         "Halo, {}! Workspace aktif: {}",
         state.user_name,
@@ -141,7 +141,53 @@ fn draw_empty_home_state(
         theme.font_ui_bold,
         colors::TEXT_PRIMARY,
     );
-    y += 30;
+    y += 28;
+
+    let badge_lbl = if state.active_is_trained {
+        format!("Model terkalibrasi & siap digunakan ({})", state.model_name)
+    } else {
+        "Model belum ditraining — Buka halaman Training →".to_string()
+    };
+    let badge_w = measure_button_width(hdc, theme.font_ui_small, &badge_lbl, 12) + 22;
+    let badge_x = viewport.left + ((vp_w - badge_w) / 2).max(16);
+    let badge_rect = RECT {
+        left: badge_x,
+        top: y,
+        right: badge_x + badge_w,
+        bottom: y + 28,
+    };
+    draw_card(
+        hdc,
+        &badge_rect,
+        theme.brush_card,
+        if state.active_is_trained { theme.brush_blue } else { theme.brush_border },
+    );
+    let icon_w = theme.draw_verified_badge(
+        hdc,
+        badge_rect.left + 8,
+        badge_rect.top + 6,
+        state.active_is_trained,
+    );
+    draw_text_line(
+        hdc,
+        &RECT {
+            left: badge_rect.left + 14 + icon_w,
+            top: badge_rect.top,
+            right: badge_rect.right - 8,
+            bottom: badge_rect.bottom,
+        },
+        &badge_lbl,
+        theme.font_ui_small,
+        if state.active_is_trained { colors::ACCENT_BLUE } else { colors::TEXT_SECONDARY },
+        true,
+    );
+    if !state.active_is_trained {
+        chrome_hits.push(HitTarget {
+            rect: badge_rect,
+            action: HitAction::SelectTab(crate::app_state::ActiveTab::Training),
+        });
+    }
+    y += 38;
 
     // 3. Calibration Banner (stays visible if needs_calibration or calibration_failed)
     if state.needs_calibration || state.calibration_failed {

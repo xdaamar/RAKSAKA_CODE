@@ -12,6 +12,8 @@ use windows::Win32::Graphics::Gdi::{
 };
 
 const BANNER_PNG_BYTES: &[u8] = include_bytes!("../../../assets/banner.png");
+const VERIFIED_GREY_PNG: &[u8] = include_bytes!("../../../assets/icons/verified_grey.png");
+const VERIFIED_BLUE_PNG: &[u8] = include_bytes!("../../../assets/icons/verified_blue.png");
 
 /// Convert `#RRGGBB` components into Win32 `COLORREF` (`0x00BBGGRR`).
 pub const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
@@ -37,18 +39,16 @@ pub mod colors {
     pub const INLINE_CODE: COLORREF = rgb(0x9C, 0xDC, 0xFE); // #9CDCFE
 }
 
-/// Pre-decoded 32bpp premultiplied-alpha DIB for `assets/banner.png` (~340 KB RAM).
-pub struct BannerBitmap {
+/// Pre-decoded 32bpp premultiplied-alpha DIB for Win32 `AlphaBlend`.
+pub struct PremultipliedDib {
     pub hbitmap: HBITMAP,
     pub width: i32,
     pub height: i32,
 }
 
-impl BannerBitmap {
-    pub fn load_default() -> Option<Self> {
-        let img = image::load_from_memory_with_format(BANNER_PNG_BYTES, ImageFormat::Png).ok()?;
-        let target_w: u32 = 440;
-        let target_h: u32 = 195;
+impl PremultipliedDib {
+    pub fn from_png(bytes: &[u8], target_w: u32, target_h: u32) -> Option<Self> {
+        let img = image::load_from_memory_with_format(bytes, ImageFormat::Png).ok()?;
         let resized = img
             .resize_exact(target_w, target_h, FilterType::Lanczos3)
             .to_rgba8();
@@ -83,7 +83,6 @@ impl BannerBitmap {
         for (src_px, dst_px) in resized.pixels().zip(dst_chunks.iter_mut()) {
             let [r, g, b, a] = src_px.0;
             let a_u16 = a as u16;
-            // Win32 AlphaBlend with AC_SRC_ALPHA requires premultiplied BGRA
             dst_px[0] = ((b as u16 * a_u16 + 127) / 255) as u8;
             dst_px[1] = ((g as u16 * a_u16 + 127) / 255) as u8;
             dst_px[2] = ((r as u16 * a_u16 + 127) / 255) as u8;
@@ -129,7 +128,7 @@ impl BannerBitmap {
     }
 }
 
-impl Drop for BannerBitmap {
+impl Drop for PremultipliedDib {
     fn drop(&mut self) {
         unsafe {
             if !self.hbitmap.is_invalid() {
@@ -139,7 +138,7 @@ impl Drop for BannerBitmap {
     }
 }
 
-/// Owned GDI brushes, pens, fonts, and decoded banner DIB for zero-leak Dark Slate rendering.
+/// Owned GDI brushes, pens, fonts, and decoded DIBs for zero-leak Dark Slate rendering.
 pub struct ThemeResources {
     pub brush_bg: HBRUSH,
     pub brush_card: HBRUSH,
@@ -163,7 +162,9 @@ pub struct ThemeResources {
     pub font_ui_small: HFONT, // Segoe UI 9pt
     pub font_code: HFONT,     // Cascadia Mono / Consolas 10pt
 
-    pub banner: Option<BannerBitmap>,
+    pub banner: Option<PremultipliedDib>,
+    pub icon_verified_grey: Option<PremultipliedDib>,
+    pub icon_verified_blue: Option<PremultipliedDib>,
 }
 
 impl ThemeResources {
@@ -181,6 +182,7 @@ impl ThemeResources {
             let h_ui = -((10.5_f32 * dpi_y as f32 / 72.0).round() as i32);
             let h_small = -((9.0_f32 * dpi_y as f32 / 72.0).round() as i32);
             let h_code = -((10.0_f32 * dpi_y as f32 / 72.0).round() as i32);
+            let badge_px = ((16.0_f32 * dpi_y as f32) / 96.0).round().max(16.0) as u32;
 
             let segoe = wide("Segoe UI");
             let cascadia = wide("Cascadia Mono");
@@ -290,8 +292,24 @@ impl ThemeResources {
                     PCWSTR(segoe.as_ptr()),
                 ),
                 font_code,
-                banner: BannerBitmap::load_default(),
+                banner: PremultipliedDib::from_png(BANNER_PNG_BYTES, 440, 195),
+                icon_verified_grey: PremultipliedDib::from_png(VERIFIED_GREY_PNG, badge_px, badge_px),
+                icon_verified_blue: PremultipliedDib::from_png(VERIFIED_BLUE_PNG, badge_px, badge_px),
             }
+        }
+    }
+
+    pub fn draw_verified_badge(&self, hdc: HDC, x: i32, y: i32, is_trained: bool) -> i32 {
+        let opt = if is_trained {
+            &self.icon_verified_blue
+        } else {
+            &self.icon_verified_grey
+        };
+        if let Some(dib) = opt {
+            dib.draw_at(hdc, x, y, dib.width, dib.height);
+            dib.width
+        } else {
+            16
         }
     }
 }
@@ -361,9 +379,12 @@ mod tests {
     }
 
     #[test]
-    fn test_banner_png_decodes_to_premultiplied_dib() {
-        let bmp = BannerBitmap::load_default().expect("banner.png should decode");
-        assert_eq!(bmp.width, 440);
-        assert_eq!(bmp.height, 195);
+    fn test_banner_and_verified_icons_decode() {
+        let bmp = PremultipliedDib::from_png(BANNER_PNG_BYTES, 440, 195).expect("banner.png");
+        assert_eq!((bmp.width, bmp.height), (440, 195));
+        let grey = PremultipliedDib::from_png(VERIFIED_GREY_PNG, 16, 16).expect("verified_grey.png");
+        let blue = PremultipliedDib::from_png(VERIFIED_BLUE_PNG, 16, 16).expect("verified_blue.png");
+        assert_eq!((grey.width, grey.height), (16, 16));
+        assert_eq!((blue.width, blue.height), (16, 16));
     }
 }

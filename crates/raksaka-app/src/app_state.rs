@@ -3,8 +3,8 @@ use std::path::PathBuf;
 
 use raksaka_core::events::{
     AgentLifecycleState, FormattedDelta, HardwareSnapshot, HealthAlertPayload, HealthLevel,
-    PaceMode, SkillAuditResult, SkillRuntimeStatus, StructuredLogEntry, TempSource,
-    ToolApprovalCard,
+    HeavyProcessEntry, ModelRosterEntry, PaceMode, SkillAuditResult, SkillRuntimeStatus,
+    StructuredLogEntry, TempSource, ToolApprovalCard,
 };
 use windows::Win32::Foundation::RECT;
 
@@ -17,6 +17,7 @@ pub const MAX_TELEMETRY_SAMPLES: usize = 180;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveTab {
     Workspace,
+    Training,
     Monitor,
     RulesSkills,
 }
@@ -212,6 +213,15 @@ pub enum HitAction {
     ApproveTool { call_id: String, approved: bool },
     ToggleSkill(String),
     ReprobeSkills,
+    ToggleModelPicker,
+    RefreshModels,
+    SelectModel(usize),
+    SelectTrainingTarget(usize),
+    StartTraining,
+    CancelTraining,
+    RefreshProcesses,
+    CloseProcessSafe(u32),
+    ForceKillProcess { pid: u32, name: String },
 }
 
 #[derive(Debug, Clone)]
@@ -253,6 +263,21 @@ pub struct AppState {
     pub logs: VecDeque<StructuredLogEntry>,
     pub log_filter: LogFilter,
     pub skills: Vec<SkillRuntimeStatus>,
+
+    pub discovered_models: Vec<ModelRosterEntry>,
+    pub active_provider: String,
+    pub active_is_trained: bool,
+    pub active_providers: Vec<String>,
+    pub model_picker_open: bool,
+
+    pub training_target_idx: usize,
+    pub training_in_progress: bool,
+    pub training_percent: u8,
+    pub training_stage: String,
+    pub training_logs: VecDeque<String>,
+
+    pub heavy_processes: Vec<HeavyProcessEntry>,
+    pub process_advisor_recommendation: String,
 
     /// Layered hit targets: chat_hits (lower priority) vs chrome_hits (header/toolbar/composer).
     pub chat_hit_targets: Vec<HitTarget>,
@@ -311,6 +336,21 @@ impl AppState {
             log_filter: LogFilter::All,
             skills: Vec::new(),
 
+            discovered_models: Vec::new(),
+            active_provider: "Ollama".to_string(),
+            active_is_trained: false,
+            active_providers: Vec::new(),
+            model_picker_open: false,
+
+            training_target_idx: 0,
+            training_in_progress: false,
+            training_percent: 0,
+            training_stage: "Siap Training".to_string(),
+            training_logs: VecDeque::with_capacity(120),
+
+            heavy_processes: Vec::new(),
+            process_advisor_recommendation: "Klik [Scan Proses] untuk memeriksa aplikasi pemakan RAM.".to_string(),
+
             chat_hit_targets: Vec::new(),
             chrome_hit_targets: Vec::new(),
         }
@@ -329,6 +369,16 @@ impl AppState {
             self.logs.pop_front();
         }
         self.logs.push_back(entry);
+    }
+
+    pub fn push_training_log(&mut self, line: String) {
+        if line.trim().is_empty() {
+            return;
+        }
+        if self.training_logs.len() >= 120 {
+            self.training_logs.pop_front();
+        }
+        self.training_logs.push_back(line);
     }
 
     pub fn push_hardware(&mut self, snap: HardwareSnapshot) {

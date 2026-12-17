@@ -13,7 +13,7 @@ use crate::widgets::{
 
 pub const HEADER_TOTAL_HEIGHT: i32 = 44;
 
-/// Draw modern single-row top bar: 3 pill tabs + workspace folder switcher + compact status pill.
+/// Draw modern single-row top bar: 4 pill tabs + workspace folder switcher + compact status pill.
 pub fn draw_header(
     hdc: HDC,
     width: i32,
@@ -31,13 +31,14 @@ pub fn draw_header(
 
     let tabs = [
         (ActiveTab::Workspace, "Workspace"),
+        (ActiveTab::Training, "Models & Training"),
         (ActiveTab::Monitor, "Monitor"),
-        (ActiveTab::RulesSkills, "Brain & Skills"),
+        (ActiveTab::RulesSkills, "Skills & Info"),
     ];
 
     let mut x = 12;
     for (tab, label) in tabs {
-        let w = measure_button_width(hdc, theme.font_ui_small, label, 12);
+        let w = measure_button_width(hdc, theme.font_ui_small, label, 11);
         let rect = RECT {
             left: x,
             top: 8,
@@ -64,11 +65,11 @@ pub fn draw_header(
         .and_then(|n| n.to_str())
         .unwrap_or("workspace");
     let ws_label = format!("📁 {folder_name}");
-    let ws_w = measure_button_width(hdc, theme.font_ui_small, &ws_label, 10).min(200);
+    let ws_w = measure_button_width(hdc, theme.font_ui_small, &ws_label, 10).min(180);
     let ws_rect = RECT {
-        left: x + 6,
+        left: x + 4,
         top: 8,
-        right: x + 6 + ws_w,
+        right: x + 4 + ws_w,
         bottom: HEADER_TOTAL_HEIGHT - 8,
     };
     draw_button(
@@ -82,9 +83,9 @@ pub fn draw_header(
         HitAction::PickWorkspaceFolder,
         hits,
     );
-    let left_used = ws_rect.right + 16;
+    let left_used = ws_rect.right + 12;
 
-    // Compact right-aligned status pill with DT_RIGHT | DT_END_ELLIPSIS (never clips off-screen)
+    // Compact right-aligned status pill with DT_RIGHT | DT_END_ELLIPSIS
     let health_label = match state.hardware.health_level {
         HealthLevel::Normal => "● Normal",
         HealthLevel::Advisory => "● Advisory",

@@ -53,7 +53,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     LoadCursorW, LoadIconW, MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage,
     RegisterClassExW, SendMessageW, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
     TranslateMessage, CW_USEDEFAULT, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, GWLP_USERDATA,
-    GWLP_WNDPROC, IDC_ARROW, MB_ICONERROR, MB_OK, MSG, SW_HIDE, SW_SHOW, WM_APP, WM_CHAR,
+    GWLP_WNDPROC, IDC_ARROW, IDYES, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_YESNO, MSG, SW_HIDE,
+    SW_SHOW, WM_APP, WM_CHAR,
     WM_CLOSE, WM_CREATE, WM_CTLCOLOREDIT, WM_DESTROY, WM_DROPFILES, WM_ERASEBKGND, WM_KEYDOWN,
     WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_PAINT, WM_SETFONT, WM_SIZE, WNDCLASSEXW, WNDPROC,
     WS_BORDER, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE, WS_VSCROLL,
@@ -62,6 +63,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use app_state::{ActiveTab, AppState, ChatBubble, HitAction};
 use tabs::brain_tab::draw_brain_tab;
 use tabs::monitor_tab::draw_monitor_tab;
+use tabs::training_tab::draw_training_tab;
 use tabs::workspace_tab::{
     draw_workspace_tab, input_edit_rect, onboarding_name_edit_rect,
 };
@@ -477,6 +479,9 @@ unsafe extern "system" fn main_wnd_proc(
                     ActiveTab::Workspace => {
                         draw_workspace_tab(mem_dc, w, h, state, theme, &mut chat_hits, &mut chrome_hits)
                     }
+                    ActiveTab::Training => {
+                        draw_training_tab(mem_dc, w, h, state, theme, &mut chrome_hits)
+                    }
                     ActiveTab::Monitor => {
                         draw_monitor_tab(mem_dc, w, h, state, theme, &mut chrome_hits)
                     }
@@ -635,7 +640,7 @@ unsafe extern "system" fn edit_subclass_proc(
             if key == b'V' as u32 && try_paste_clipboard_image(main_hwnd, &ctx_rc) {
                 return LRESULT(0);
             }
-            if matches!(key, 0x50 | 0x52 | 0x54 | 0x31 | 0x32 | 0x33) {
+            if matches!(key, 0x50 | 0x52 | 0x54 | 0x31 | 0x32 | 0x33 | 0x34) {
                 handle_global_shortcut(main_hwnd, &ctx_rc, key);
                 return LRESULT(0);
             }
@@ -687,8 +692,9 @@ fn handle_global_shortcut(hwnd: HWND, ctx_rc: &SharedCtx, vk: u32) {
             }
         }
         0x31 => handle_hit_action(hwnd, ctx_rc, HitAction::SelectTab(ActiveTab::Workspace)),
-        0x32 => handle_hit_action(hwnd, ctx_rc, HitAction::SelectTab(ActiveTab::Monitor)),
-        0x33 => handle_hit_action(hwnd, ctx_rc, HitAction::SelectTab(ActiveTab::RulesSkills)),
+        0x32 => handle_hit_action(hwnd, ctx_rc, HitAction::SelectTab(ActiveTab::Training)),
+        0x33 => handle_hit_action(hwnd, ctx_rc, HitAction::SelectTab(ActiveTab::Monitor)),
+        0x34 => handle_hit_action(hwnd, ctx_rc, HitAction::SelectTab(ActiveTab::RulesSkills)),
         _ => {}
     }
 }
@@ -696,7 +702,11 @@ fn handle_global_shortcut(hwnd: HWND, ctx_rc: &SharedCtx, vk: u32) {
 fn handle_hit_action(hwnd: HWND, ctx_rc: &SharedCtx, action: HitAction) {
     match action {
         HitAction::SelectTab(tab) => {
-            ctx_rc.borrow_mut().state.active_tab = tab;
+            {
+                let mut ctx = ctx_rc.borrow_mut();
+                ctx.state.active_tab = tab;
+                ctx.state.model_picker_open = false;
+            }
             sync_child_controls(hwnd, ctx_rc);
             unsafe {
                 let _ = InvalidateRect(hwnd, None, false);
@@ -943,6 +953,101 @@ fn handle_hit_action(hwnd: HWND, ctx_rc: &SharedCtx, action: HitAction) {
             let ctx = ctx_rc.borrow();
             let _ = ctx.cmd_tx.send(UiCommand::ReprobeSkills);
         }
+        HitAction::ToggleModelPicker => {
+            let mut ctx = ctx_rc.borrow_mut();
+            ctx.state.model_picker_open = !ctx.state.model_picker_open;
+            unsafe {
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+        }
+        HitAction::RefreshModels => {
+            let ctx = ctx_rc.borrow();
+            let _ = ctx.cmd_tx.send(UiCommand::RefreshModels {
+                custom_endpoint: None,
+            });
+        }
+        HitAction::SelectModel(idx) => {
+            let mut ctx = ctx_rc.borrow_mut();
+            ctx.state.model_picker_open = false;
+            if let Some(m) = ctx.state.discovered_models.get(idx).cloned() {
+                ctx.state.training_target_idx = idx;
+                let _ = ctx.cmd_tx.send(UiCommand::SelectModel {
+                    base_model: m.id,
+                    provider: m.provider,
+                    endpoint: m.endpoint,
+                });
+            }
+            unsafe {
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+        }
+        HitAction::SelectTrainingTarget(idx) => {
+            let mut ctx = ctx_rc.borrow_mut();
+            if idx < ctx.state.discovered_models.len() {
+                ctx.state.training_target_idx = idx;
+            }
+            unsafe {
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+        }
+        HitAction::StartTraining => {
+            let mut ctx = ctx_rc.borrow_mut();
+            let (base_model, provider, endpoint) = ctx
+                .state
+                .discovered_models
+                .get(ctx.state.training_target_idx)
+                .map(|m| (m.id.clone(), m.provider.clone(), m.endpoint.clone()))
+                .unwrap_or_else(|| {
+                    (
+                        ctx.state.base_model.clone(),
+                        ctx.state.active_provider.clone(),
+                        "http://localhost:11434".to_string(),
+                    )
+                });
+            ctx.state.training_in_progress = true;
+            ctx.state.training_percent = 5;
+            ctx.state.training_stage = "Memulai pipeline training...".to_string();
+            ctx.state.training_logs.clear();
+            let _ = ctx.cmd_tx.send(UiCommand::StartModelTraining {
+                base_model,
+                provider,
+                endpoint,
+            });
+            unsafe {
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+        }
+        HitAction::CancelTraining => {
+            let ctx = ctx_rc.borrow();
+            let _ = ctx.cmd_tx.send(UiCommand::CancelModelTraining);
+        }
+        HitAction::RefreshProcesses => {
+            let ctx = ctx_rc.borrow();
+            let _ = ctx.cmd_tx.send(UiCommand::RefreshProcessAdvisor);
+        }
+        HitAction::CloseProcessSafe(pid) => {
+            let ctx = ctx_rc.borrow();
+            let _ = ctx.cmd_tx.send(UiCommand::CloseProcessSafe { pid });
+        }
+        HitAction::ForceKillProcess { pid, name } => {
+            let prompt = format!(
+                "Yakin ingin memaksa tutup '{name}' (PID {pid})? Data yang belum disimpan di aplikasi tersebut bisa hilang."
+            );
+            let w_prompt = wide(&prompt);
+            let w_title = wide("Konfirmasi Paksa Tutup Proses");
+            let ans = unsafe {
+                MessageBoxW(
+                    hwnd,
+                    PCWSTR(w_prompt.as_ptr()),
+                    PCWSTR(w_title.as_ptr()),
+                    MB_YESNO | MB_ICONWARNING,
+                )
+            };
+            if ans == IDYES {
+                let ctx = ctx_rc.borrow();
+                let _ = ctx.cmd_tx.send(UiCommand::ForceKillProcess { pid });
+            }
+        }
     }
 }
 
@@ -1062,6 +1167,57 @@ fn drain_engine_events(ctx_rc: &SharedCtx) -> bool {
             } => {
                 let bubble = ctx.state.ensure_active_assistant_bubble();
                 bubble.push_tool_activity(tool_name, summary, success);
+            }
+            EngineEvent::ModelsDiscovered {
+                models,
+                active_model,
+                active_provider,
+                active_is_trained,
+                active_providers,
+            } => {
+                ctx.state.model_vision_supported = models
+                    .iter()
+                    .find(|m| m.id == ctx.state.base_model || m.calibrated_model_name == active_model)
+                    .and_then(|m| m.supports_vision)
+                    .unwrap_or(true);
+                ctx.state.discovered_models = models;
+                ctx.state.model_name = active_model;
+                ctx.state.active_provider = active_provider;
+                ctx.state.active_is_trained = active_is_trained;
+                ctx.state.active_providers = active_providers;
+                ctx.state.needs_calibration = !active_is_trained;
+                if ctx.state.training_target_idx >= ctx.state.discovered_models.len() {
+                    ctx.state.training_target_idx = 0;
+                }
+            }
+            EngineEvent::TrainingProgress {
+                percent,
+                stage,
+                log_line,
+                finished,
+                success,
+                ..
+            } => {
+                ctx.state.training_percent = percent;
+                ctx.state.training_stage = stage;
+                ctx.state.push_training_log(log_line);
+                if finished {
+                    ctx.state.training_in_progress = false;
+                    ctx.state.calibration_failed = !success;
+                    ctx.state.toast_level = if success { "INFO" } else { "ERROR" }.to_string();
+                    ctx.state.toast_message = Some(ctx.state.training_stage.clone());
+                }
+            }
+            EngineEvent::ProcessAdvisorUpdated {
+                processes,
+                ram_avail_mb,
+                ram_usable_mb,
+                recommendation,
+            } => {
+                ctx.state.heavy_processes = processes;
+                ctx.state.hardware.ram_avail_mb = ram_avail_mb;
+                ctx.state.hardware.ram_usable_mb = ram_usable_mb;
+                ctx.state.process_advisor_recommendation = recommendation;
             }
         }
     }
