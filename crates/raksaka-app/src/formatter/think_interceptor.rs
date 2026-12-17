@@ -169,6 +169,7 @@ impl ThinkStreamInterceptor {
     }
 
     /// Format the collapsed/expanded pill label per PRD FR-02.2.
+    #[allow(dead_code)]
     pub fn pill_label(&self, visible: bool) -> String {
         let secs = self.elapsed_ms as f64 / 1000.0;
         if visible {

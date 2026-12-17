@@ -36,8 +36,12 @@ pub fn draw_training_tab(
     };
     draw_card(hdc, &roster_rect, theme.brush_card, theme.brush_border);
 
-    let ref_lbl = "Refresh Scan";
-    let ref_w = measure_button_width(hdc, theme.font_ui_small, ref_lbl, 10);
+    let ref_lbl = if state.models_scanning {
+        format!("{} Memindai{}", state.spinner_char(), state.dots())
+    } else {
+        "Refresh Scan".to_string()
+    };
+    let ref_w = measure_button_width(hdc, theme.font_ui_small, &ref_lbl, 10);
     draw_text_line(
         hdc,
         &RECT {
@@ -59,7 +63,7 @@ pub fn draw_training_tab(
             right: roster_rect.right - 10,
             bottom: roster_rect.top + 32,
         },
-        ref_lbl,
+        &ref_lbl,
         theme.brush_bg,
         theme.brush_border,
         colors::ACCENT_BLUE,
@@ -471,12 +475,7 @@ pub fn draw_training_tab(
     );
 
     let dots = if state.training_in_progress {
-        match state.training_anim_frame % 4 {
-            0 => "",
-            1 => ".",
-            2 => "..",
-            _ => "...",
-        }
+        state.dots()
     } else {
         ""
     };
@@ -514,7 +513,7 @@ pub fn draw_training_tab(
                 right: log_box.right - 8,
                 bottom: ly + row_h,
             },
-            &format!("⏳ Sedang memproses ({}){}", state.training_stage, dots),
+            &format!("{} Sedang memproses ({}){}", state.spinner_char(), state.training_stage, dots),
             theme.font_code,
             colors::ACCENT_YELLOW,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,

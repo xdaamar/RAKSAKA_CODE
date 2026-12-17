@@ -243,12 +243,16 @@ pub struct AppState {
     pub onboarding_required: bool,
     pub editing_profile: bool,
     pub needs_calibration: bool,
+    pub calibrating_active: bool,
+    pub cli_repair_active: bool,
+    pub models_scanning: bool,
     pub calibration_status: Option<String>,
     pub calibration_failed: bool,
 
     pub lifecycle: AgentLifecycleState,
     pub pace_mode: PaceMode,
     pub thinking_visible_global: bool,
+    pub anim_frame: u8,
 
     pub bubbles: VecDeque<ChatBubble>,
     pub next_bubble_id: u64,
@@ -316,12 +320,16 @@ impl AppState {
             onboarding_required: false,
             editing_profile: false,
             needs_calibration: true,
+            calibrating_active: false,
+            cli_repair_active: false,
+            models_scanning: false,
             calibration_status: None,
             calibration_failed: false,
 
             lifecycle: AgentLifecycleState::Idle,
             pace_mode: PaceMode::Fast,
             thinking_visible_global: false,
+            anim_frame: 0,
 
             bubbles: VecDeque::with_capacity(MAX_CHAT_BUBBLES),
             next_bubble_id: 1,
@@ -433,6 +441,31 @@ impl AppState {
         match b.blocks.get(block_idx)? {
             BubbleBlock::CodeBox { raw_code, .. } => Some(raw_code.as_str()),
             _ => None,
+        }
+    }
+
+    pub fn any_async_active(&self) -> bool {
+        self.training_in_progress
+            || self.calibrating_active
+            || self.cli_repair_active
+            || self.models_scanning
+            || !matches!(
+                self.lifecycle,
+                AgentLifecycleState::Idle | AgentLifecycleState::PausedForBreak
+            )
+    }
+
+    pub fn spinner_char(&self) -> char {
+        const FRAMES: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+        FRAMES[(self.anim_frame as usize) % FRAMES.len()]
+    }
+
+    pub fn dots(&self) -> &'static str {
+        match self.anim_frame % 4 {
+            0 => "",
+            1 => ".",
+            2 => "..",
+            _ => "...",
         }
     }
 

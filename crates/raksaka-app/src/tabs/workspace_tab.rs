@@ -136,9 +136,9 @@ pub fn draw_workspace_tab(
     // Chat Viewport (or Empty Home State)
     let chat_rect = RECT {
         left: 0,
-        top: HEADER_TOTAL_HEIGHT,
+        top: HEADER_TOTAL_HEIGHT + 6,
         right: width,
-        bottom: chat_bottom.max(HEADER_TOTAL_HEIGHT + 40),
+        bottom: chat_bottom.max(HEADER_TOTAL_HEIGHT + 46),
     };
     draw_chat_viewport(hdc, chat_rect, state, theme, chat_hits, chrome_hits);
 
@@ -340,8 +340,12 @@ fn draw_model_picker_popover(
     };
     draw_card(hdc, &pop, theme.brush_card, theme.brush_blue);
 
-    let ref_lbl = "Refresh";
-    let ref_w = measure_button_width(hdc, theme.font_ui_small, ref_lbl, 10);
+    let ref_lbl = if state.models_scanning {
+        format!("{} Memindai{}", state.spinner_char(), state.dots())
+    } else {
+        "Refresh".to_string()
+    };
+    let ref_w = measure_button_width(hdc, theme.font_ui_small, &ref_lbl, 10);
     draw_text_line(
         hdc,
         &RECT { left: pop.left + 12, top: pop.top + 8, right: pop.right - ref_w - 18, bottom: pop.top + 28 },
@@ -353,7 +357,7 @@ fn draw_model_picker_popover(
     draw_button(
         hdc,
         RECT { left: pop.right - ref_w - 10, top: pop.top + 6, right: pop.right - 10, bottom: pop.top + 30 },
-        ref_lbl,
+        &ref_lbl,
         theme.brush_bg,
         theme.brush_border,
         colors::ACCENT_BLUE,

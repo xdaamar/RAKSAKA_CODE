@@ -17,9 +17,14 @@ impl SkillAuditVerifier {
         let actual_by_engine: Vec<String> = actual_set.iter().cloned().collect();
 
         let Some(reported) = parse_skill_header(response_text) else {
+            let display_actual = if actual_by_engine.is_empty() {
+                vec!["Direct (Tanpa Skill)".to_string()]
+            } else {
+                actual_by_engine
+            };
             return SkillAuditResult {
                 reported_by_llm: Vec::new(),
-                actual_by_engine,
+                actual_by_engine: display_actual,
                 status: AuditStatus::MissingHeader,
             };
         };
@@ -37,9 +42,15 @@ impl SkillAuditVerifier {
             AuditStatus::Mismatch
         };
 
+        let display_actual = if actual_by_engine.is_empty() {
+            vec!["Direct (Tanpa Skill)".to_string()]
+        } else {
+            actual_by_engine
+        };
+
         SkillAuditResult {
             reported_by_llm,
-            actual_by_engine,
+            actual_by_engine: display_actual,
             status,
         }
     }
@@ -49,7 +60,7 @@ impl SkillAuditVerifier {
             AuditStatus::Verified => "[✓ Terverifikasi Engine]".to_string(),
             AuditStatus::Mismatch | AuditStatus::MissingHeader => {
                 if result.actual_by_engine.is_empty() {
-                    "[⚠ Aktual Engine: Tidak Ada (Direct)]".to_string()
+                    "[⚠ Aktual Engine: Direct (Tanpa Skill)]".to_string()
                 } else {
                     format!(
                         "[⚠ Aktual Engine: {}]",
@@ -73,10 +84,15 @@ pub fn parse_skill_header(response_text: &str) -> Option<Vec<String>> {
             && trimmed[..HEADER_PREFIX.len()].eq_ignore_ascii_case(HEADER_PREFIX)
         {
             let rest = trimmed[HEADER_PREFIX.len()..].trim();
+            let rest_lower = rest.to_ascii_lowercase();
             if rest.is_empty()
-                || rest.eq_ignore_ascii_case("tidak ada (direct)")
-                || rest.eq_ignore_ascii_case("tidak ada")
-                || rest.eq_ignore_ascii_case("none")
+                || rest_lower == "tidak ada (direct)"
+                || rest_lower == "tidak ada"
+                || rest_lower == "tidak ada skill"
+                || rest_lower == "direct"
+                || rest_lower == "direct (tanpa skill)"
+                || rest_lower == "tanpa skill"
+                || rest_lower == "none"
                 || rest == "-"
             {
                 return Some(Vec::new());
@@ -129,7 +145,7 @@ mod tests {
         assert_eq!(res2.status, AuditStatus::MissingHeader);
         assert_eq!(
             SkillAuditVerifier::format_badge(&res2),
-            "[⚠ Aktual Engine: Tidak Ada (Direct)]"
+            "[⚠ Aktual Engine: Direct (Tanpa Skill)]"
         );
     }
 }

@@ -1621,6 +1621,9 @@ impl AgentEngine {
     }
 
     async fn set_lifecycle(&mut self, state: AgentLifecycleState) {
+        if self.lifecycle.state() == state {
+            return;
+        }
         self.lifecycle.transition(state);
         let _ = self
             .event_tx

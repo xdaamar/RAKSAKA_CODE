@@ -95,14 +95,14 @@ pub fn draw_header(
 
     let ram_used_gb = state.hardware.ram_used_mb as f64 / 1024.0;
     let ram_usable_gb = (state.hardware.ram_usable_mb.max(1) as f64) / 1024.0;
-    let temp_str = match (state.hardware.temp_celsius, state.hardware.temp_source) {
-        (Some(t), TempSource::LoadClockProxy) => format!("{t:.0}°C~"),
-        (Some(t), _) => format!("{t:.0}°C"),
-        (None, _) => "--°C".to_string(),
+    let temp_part = match (state.hardware.temp_celsius, state.hardware.temp_source) {
+        (Some(t), TempSource::LoadClockProxy) => format!(" · {t:.0}°C~"),
+        (Some(t), _) => format!(" · {t:.0}°C"),
+        (None, _) => String::new(),
     };
     let vision_str = if state.model_vision_supported { "V✓" } else { "V✗" };
     let status_text = format!(
-        "{health_label} · RAM {ram_used_gb:.1}/{ram_usable_gb:.1}GB · {temp_str} · {:.1}MB ({vision_str})",
+        "{health_label} · {ram_used_gb:.1}/{ram_usable_gb:.1}GB{temp_part} · {:.1}MB ({vision_str})",
         state.hardware.raksaka_rss_kb as f64 / 1024.0,
     );
 

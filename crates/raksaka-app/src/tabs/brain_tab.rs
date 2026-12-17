@@ -120,12 +120,16 @@ pub fn draw_brain_tab(
     );
     bx += name_w + 8;
 
-    let cal_lbl = "⚡ 1-Click Calibrate & Bake";
-    let cal_w = measure_button_width(hdc, theme.font_ui_small, cal_lbl, 12);
+    let cal_lbl = if state.calibrating_active {
+        format!("{} Kalibrasi{}", state.spinner_char(), state.dots())
+    } else {
+        "⚡ 1-Click Calibrate & Bake".to_string()
+    };
+    let cal_w = measure_button_width(hdc, theme.font_ui_small, &cal_lbl, 12);
     draw_button(
         hdc,
         RECT { left: bx, top: btn_y, right: bx + cal_w, bottom: btn_y + btn_h },
-        cal_lbl,
+        &cal_lbl,
         theme.brush_bg,
         theme.brush_green,
         colors::ACCENT_GREEN,
@@ -174,8 +178,12 @@ pub fn draw_brain_tab(
     };
     draw_card(hdc, &list_rect, theme.brush_card, theme.brush_border);
 
-    let repair_lbl = "⚡ Perbaiki Missing CLI";
-    let repair_w = measure_button_width(hdc, theme.font_ui_small, repair_lbl, 10);
+    let repair_lbl = if state.cli_repair_active {
+        format!("{} Memperbaiki CLI{}", state.spinner_char(), state.dots())
+    } else {
+        "⚡ Perbaiki Missing CLI".to_string()
+    };
+    let repair_w = measure_button_width(hdc, theme.font_ui_small, &repair_lbl, 10);
     draw_text_line(
         hdc,
         &RECT {
@@ -197,7 +205,7 @@ pub fn draw_brain_tab(
             right: list_rect.right - 12,
             bottom: list_rect.top + 33,
         },
-        repair_lbl,
+        &repair_lbl,
         theme.brush_bg,
         theme.brush_yellow,
         colors::ACCENT_YELLOW,

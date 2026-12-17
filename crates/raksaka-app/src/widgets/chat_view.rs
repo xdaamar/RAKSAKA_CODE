@@ -41,17 +41,26 @@ pub fn draw_chat_viewport(
 
     let pad_x = 18;
     let content_w = (viewport.right - viewport.left - pad_x * 2).max(200);
-    let mut y = viewport.top + 12 - state.chat_scroll_offset;
+    let mut y = viewport.top + 14 - state.chat_scroll_offset;
 
-    for bubble in &state.bubbles {
+    let total_bubbles = state.bubbles.len();
+    for (idx, bubble) in state.bubbles.iter().enumerate() {
+        let is_active_last = idx + 1 == total_bubbles
+            && bubble.role == BubbleRole::Assistant
+            && !matches!(
+                state.lifecycle,
+                raksaka_core::events::AgentLifecycleState::Idle
+                    | raksaka_core::events::AgentLifecycleState::PausedForBreak
+            );
         let h = draw_bubble(
             hdc,
             viewport.left + pad_x,
             y,
             content_w,
             viewport,
-            &state.user_name,
+            state,
             bubble,
+            is_active_last,
             theme,
             chat_hits,
         );
@@ -224,8 +233,12 @@ fn draw_empty_home_state(
         let msg = state.calibration_status.as_deref().unwrap_or(
             "Model 'raksaka-qwen3.5:9b' belum dikalibrasi. Klik tombol di kanan untuk bake 1-klik (0 MB duplikasi):",
         );
-        let btn_lbl = "⚡ 1-Click Calibrate & Bake";
-        let btn_w = measure_button_width(hdc, theme.font_ui_small, btn_lbl, 12);
+        let btn_lbl = if state.calibrating_active {
+            format!("{} Kalibrasi{}", state.spinner_char(), state.dots())
+        } else {
+            "⚡ 1-Click Calibrate & Bake".to_string()
+        };
+        let btn_w = measure_button_width(hdc, theme.font_ui_small, &btn_lbl, 12);
         let text_w = (card_w - btn_w - 36).max(140);
         let msg_h = measure_text_wrapped(hdc, text_w, msg, theme.font_ui_small);
         let card_h = (msg_h + 20).max(46);
@@ -268,7 +281,7 @@ fn draw_empty_home_state(
         draw_button(
             hdc,
             btn_rect,
-            btn_lbl,
+            &btn_lbl,
             theme.brush_bg,
             theme.brush_green,
             colors::ACCENT_GREEN,
@@ -325,28 +338,32 @@ fn draw_bubble(
     y: i32,
     w: i32,
     viewport: RECT,
-    user_name: &str,
+    state: &AppState,
     bubble: &ChatBubble,
+    is_active_last: bool,
     theme: &ThemeResources,
     hits: &mut Vec<HitTarget>,
 ) -> i32 {
     let inner_pad = 14;
     let text_w = (w - inner_pad * 2).max(120);
+    let show_think_pill = bubble.think.has_thinking()
+        || (is_active_last
+            && state.lifecycle == raksaka_core::events::AgentLifecycleState::StreamingThinking);
 
-    let mut total_h = 28;
-    if bubble.think.has_thinking() {
-        total_h += 28;
-        if bubble.think_vis.is_visible() {
+    let mut total_h = 38;
+    if show_think_pill {
+        total_h += 30;
+        if bubble.think_vis.is_visible() && bubble.think.has_thinking() {
             total_h += measure_text_wrapped(
                 hdc,
-                text_w,
+                text_w - 16,
                 bubble.think.thinking_text(),
                 theme.font_ui_small,
-            ) + 10;
+            ) + 16;
         }
     }
     if bubble.image_attachment.is_some() {
-        total_h += 22;
+        total_h += 24;
     }
     for block in &bubble.blocks {
         total_h += match block {
@@ -364,7 +381,10 @@ fn draw_bubble(
             BubbleBlock::ToolPill { .. } => 26,
         };
     }
-    total_h += 10;
+    if is_active_last {
+        total_h += 24;
+    }
+    total_h += 14;
 
     if y + total_h < viewport.top || y > viewport.bottom {
         return total_h;
@@ -382,9 +402,9 @@ fn draw_bubble(
     };
     draw_card(hdc, &card_rect, bg, theme.brush_border);
 
-    let mut cy = y + 8;
+    let mut cy = y + 14;
     let (role_label, role_color) = match bubble.role {
-        BubbleRole::User => (user_name, colors::ACCENT_BLUE),
+        BubbleRole::User => (state.user_name.as_str(), colors::ACCENT_BLUE),
         BubbleRole::Assistant => ("Raksaka", colors::ACCENT_GREEN),
         BubbleRole::SystemNotice => ("Sistem", colors::ACCENT_YELLOW),
     };
@@ -395,7 +415,7 @@ fn draw_bubble(
             left: x + inner_pad,
             top: cy,
             right: x + inner_pad + role_w,
-            bottom: cy + 18,
+            bottom: cy + 20,
         },
         role_label,
         theme.font_ui_bold,
@@ -404,10 +424,18 @@ fn draw_bubble(
     );
 
     if let Some(audit) = &bubble.audit_result {
+        let actual_str = if audit.actual_by_engine.is_empty() {
+            "Direct".to_string()
+        } else {
+            audit.actual_by_engine.join(", ")
+        };
         let (badge, badge_color) = match audit.status {
-            AuditStatus::Verified => ("[✓ Terverifikasi Engine]".to_string(), colors::ACCENT_GREEN),
+            AuditStatus::Verified => (
+                format!("Skills: {actual_str}  [✓ Verified]"),
+                colors::ACCENT_GREEN,
+            ),
             AuditStatus::Mismatch | AuditStatus::MissingHeader => (
-                format!("[⚠ Aktual Engine: {}]", audit.actual_by_engine.join(", ")),
+                format!("[⚠ Aktual: {actual_str}]"),
                 colors::ACCENT_YELLOW,
             ),
         };
@@ -417,7 +445,7 @@ fn draw_bubble(
                 left: x + inner_pad + role_w + 10,
                 top: cy,
                 right: x + w - inner_pad,
-                bottom: cy + 18,
+                bottom: cy + 20,
             },
             &badge,
             theme.font_ui_small,
@@ -425,7 +453,7 @@ fn draw_bubble(
             false,
         );
     }
-    cy += 22;
+    cy += 24;
 
     if let Some(img) = &bubble.image_attachment {
         let name = img.file_name().and_then(|n| n.to_str()).unwrap_or("gambar");
@@ -442,18 +470,34 @@ fn draw_bubble(
             colors::INLINE_CODE,
             false,
         );
-        cy += 22;
+        cy += 24;
     }
 
-    if bubble.think.has_thinking() {
+    if show_think_pill {
         let visible = bubble.think_vis.is_visible();
+        let secs = bubble.think.elapsed_ms() as f64 / 1000.0;
+        let tok = bubble.think.token_count();
+        let pill_text = if is_active_last
+            && state.lifecycle == raksaka_core::events::AgentLifecycleState::StreamingThinking
+        {
+            let toggle = if visible { "Sembunyikan" } else { "Tampilkan" };
+            format!(
+                "{} Thinking{} ({secs:.1}s · {tok} tok)  [{toggle}]",
+                state.spinner_char(),
+                state.dots()
+            )
+        } else if visible {
+            format!("▾ Thought for {secs:.1}s ({tok} tok)  [Sembunyikan]")
+        } else {
+            format!("▸ Thought for {secs:.1}s ({tok} tok)  [Lihat]")
+        };
+
         let pill_rect = RECT {
             left: x + inner_pad,
             top: cy,
             right: x + w - inner_pad,
             bottom: cy + 24,
         };
-        let pill_text = bubble.think.pill_label(visible);
         draw_card(hdc, &pill_rect, theme.brush_bg, theme.brush_border);
         draw_text_line(
             hdc,
@@ -474,28 +518,42 @@ fn draw_bubble(
             HitAction::ToggleThinkingMessage(bubble.id),
             hits,
         );
-        cy += 28;
+        cy += 30;
 
-        if visible {
+        if visible && bubble.think.has_thinking() {
             let think_h = measure_text_wrapped(
                 hdc,
-                text_w,
+                text_w - 16,
                 bubble.think.thinking_text(),
                 theme.font_ui_small,
             );
+            let box_rect = RECT {
+                left: x + inner_pad,
+                top: cy,
+                right: x + w - inner_pad,
+                bottom: cy + think_h + 10,
+            };
+            draw_card(hdc, &box_rect, theme.brush_composer, theme.brush_border);
+            let accent = RECT {
+                left: box_rect.left,
+                top: box_rect.top,
+                right: box_rect.left + 3,
+                bottom: box_rect.bottom,
+            };
+            crate::widgets::fill_rect(hdc, &accent, theme.brush_blue);
             draw_text_wrapped(
                 hdc,
                 &RECT {
-                    left: x + inner_pad + 6,
-                    top: cy,
-                    right: x + w - inner_pad,
-                    bottom: cy + think_h,
+                    left: box_rect.left + 12,
+                    top: box_rect.top + 5,
+                    right: box_rect.right - 8,
+                    bottom: box_rect.bottom - 5,
                 },
                 bubble.think.thinking_text(),
                 theme.font_ui_small,
                 colors::TEXT_SECONDARY,
             );
-            cy += think_h + 10;
+            cy += think_h + 16;
         }
     }
 
@@ -646,6 +704,42 @@ fn draw_bubble(
                 cy += box_h + 8;
             }
         }
+    }
+
+    if is_active_last {
+        let spin = state.spinner_char();
+        let dots = state.dots();
+        let status_msg = match state.lifecycle {
+            raksaka_core::events::AgentLifecycleState::RoutingSkills => {
+                format!("{spin} Memilih skill{dots}")
+            }
+            raksaka_core::events::AgentLifecycleState::StreamingThinking => {
+                format!("{spin} Sedang berpikir{dots}")
+            }
+            raksaka_core::events::AgentLifecycleState::ExecutingTool => {
+                format!("{spin} Menjalankan tool{dots}")
+            }
+            raksaka_core::events::AgentLifecycleState::StreamingAnswer => {
+                format!("{spin} Menulis jawaban{dots}")
+            }
+            raksaka_core::events::AgentLifecycleState::AwaitingApproval => {
+                "⏸ Menunggu persetujuan tool...".to_string()
+            }
+            _ => format!("{spin} Memproses{dots}"),
+        };
+        draw_text_line(
+            hdc,
+            &RECT {
+                left: x + inner_pad,
+                top: cy,
+                right: x + w - inner_pad,
+                bottom: cy + 20,
+            },
+            &status_msg,
+            theme.font_ui_small,
+            colors::ACCENT_YELLOW,
+            true,
+        );
     }
 
     total_h

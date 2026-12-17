@@ -559,7 +559,7 @@ unsafe extern "system" fn main_wnd_proc(
                     sync_child_controls(hwnd, &ctx_rc);
                 }
                 if anim_active {
-                    let _ = SetTimer(hwnd, IDT_ANIM_TIMER, 350, None);
+                    let _ = SetTimer(hwnd, IDT_ANIM_TIMER, 250, None);
                 } else {
                     let _ = KillTimer(hwnd, IDT_ANIM_TIMER);
                 }
@@ -572,8 +572,8 @@ unsafe extern "system" fn main_wnd_proc(
         WM_TIMER => {
             if wparam.0 == IDT_ANIM_TIMER {
                 let keep_running = if let Ok(mut ctx) = ctx_rc.try_borrow_mut() {
-                    if ctx.state.training_in_progress {
-                        ctx.state.training_anim_frame = (ctx.state.training_anim_frame + 1) % 4;
+                    if ctx.state.any_async_active() {
+                        ctx.state.anim_frame = ctx.state.anim_frame.wrapping_add(1) % 20;
                         Some(true)
                     } else {
                         Some(false)
@@ -858,6 +858,7 @@ fn handle_hit_action(hwnd: HWND, ctx_rc: &SharedCtx, action: HitAction) {
                 let id = ctx.state.next_bubble_id;
                 ctx.state.next_bubble_id += 1;
                 ctx.state.push_bubble(ChatBubble::new_user(id, prompt.to_string(), None));
+                ctx.state.lifecycle = AgentLifecycleState::RoutingSkills;
                 (ctx.state.session_id.clone(), ctx.cmd_tx.clone())
             };
             let _ = cmd_tx.send(UiCommand::SendPrompt {
@@ -866,6 +867,7 @@ fn handle_hit_action(hwnd: HWND, ctx_rc: &SharedCtx, action: HitAction) {
                 image_path: None,
             });
             unsafe {
+                let _ = SetTimer(hwnd, IDT_ANIM_TIMER, 250, None);
                 let _ = InvalidateRect(hwnd, None, false);
             }
         }
@@ -921,12 +923,14 @@ fn handle_hit_action(hwnd: HWND, ctx_rc: &SharedCtx, action: HitAction) {
         }
         HitAction::RunCalibration => {
             let mut ctx = ctx_rc.borrow_mut();
+            ctx.state.calibrating_active = true;
             ctx.state.calibration_failed = false;
             ctx.state.calibration_status =
                 Some("Memulai kalibrasi 1-klik ke Ollama...".to_string());
             let base = ctx.state.base_model.clone();
             let _ = ctx.cmd_tx.send(UiCommand::RunOneClickCalibration { base_model: base });
             unsafe {
+                let _ = SetTimer(hwnd, IDT_ANIM_TIMER, 250, None);
                 let _ = InvalidateRect(hwnd, None, false);
             }
         }
@@ -963,6 +967,7 @@ fn handle_hit_action(hwnd: HWND, ctx_rc: &SharedCtx, action: HitAction) {
                 let id = ctx.state.next_bubble_id;
                 ctx.state.next_bubble_id += 1;
                 ctx.state.push_bubble(ChatBubble::new_user(id, text.clone(), img.clone()));
+                ctx.state.lifecycle = AgentLifecycleState::RoutingSkills;
                 (img, ctx.state.session_id.clone(), ctx.cmd_tx.clone())
             };
             clear_edit_text(edit_hwnd);
@@ -972,6 +977,7 @@ fn handle_hit_action(hwnd: HWND, ctx_rc: &SharedCtx, action: HitAction) {
                 image_path: img,
             });
             unsafe {
+                let _ = SetTimer(hwnd, IDT_ANIM_TIMER, 250, None);
                 let _ = InvalidateRect(hwnd, None, false);
             }
         }
@@ -1022,12 +1028,14 @@ fn handle_hit_action(hwnd: HWND, ctx_rc: &SharedCtx, action: HitAction) {
         HitAction::RepairMissingClis => {
             {
                 let mut ctx = ctx_rc.borrow_mut();
+                ctx.state.cli_repair_active = true;
                 ctx.state.toast_level = "INFO".to_string();
                 ctx.state.toast_message =
                     Some("Memperbaiki CLI yang belum terpasang...".to_string());
                 let _ = ctx.cmd_tx.send(UiCommand::RepairMissingClis);
             }
             unsafe {
+                let _ = SetTimer(hwnd, IDT_ANIM_TIMER, 250, None);
                 let _ = InvalidateRect(hwnd, None, false);
             }
         }
@@ -1039,10 +1047,17 @@ fn handle_hit_action(hwnd: HWND, ctx_rc: &SharedCtx, action: HitAction) {
             }
         }
         HitAction::RefreshModels => {
-            let ctx = ctx_rc.borrow();
-            let _ = ctx.cmd_tx.send(UiCommand::RefreshModels {
-                custom_endpoint: None,
-            });
+            {
+                let mut ctx = ctx_rc.borrow_mut();
+                ctx.state.models_scanning = true;
+                let _ = ctx.cmd_tx.send(UiCommand::RefreshModels {
+                    custom_endpoint: None,
+                });
+            }
+            unsafe {
+                let _ = SetTimer(hwnd, IDT_ANIM_TIMER, 250, None);
+                let _ = InvalidateRect(hwnd, None, false);
+            }
         }
         HitAction::SelectModel(idx) => {
             let mut ctx = ctx_rc.borrow_mut();
@@ -1093,7 +1108,7 @@ fn handle_hit_action(hwnd: HWND, ctx_rc: &SharedCtx, action: HitAction) {
                 endpoint,
             });
             unsafe {
-                let _ = SetTimer(hwnd, IDT_ANIM_TIMER, 350, None);
+                let _ = SetTimer(hwnd, IDT_ANIM_TIMER, 250, None);
                 let _ = InvalidateRect(hwnd, None, false);
             }
         }
@@ -1197,6 +1212,7 @@ fn drain_engine_events(ctx_rc: &SharedCtx) -> Option<(bool, bool)> {
             } => {
                 ctx.state.calibration_status = Some(message.clone());
                 if done {
+                    ctx.state.calibrating_active = false;
                     if success {
                         ctx.state.needs_calibration = false;
                         ctx.state.calibration_failed = false;
@@ -1208,6 +1224,8 @@ fn drain_engine_events(ctx_rc: &SharedCtx) -> Option<(bool, bool)> {
                         ctx.state.toast_level = "ERROR".to_string();
                         ctx.state.toast_message = Some(message);
                     }
+                } else {
+                    ctx.state.calibrating_active = true;
                 }
             }
             EngineEvent::LogAppended(entry) => {
@@ -1234,6 +1252,7 @@ fn drain_engine_events(ctx_rc: &SharedCtx) -> Option<(bool, bool)> {
                 need_layout = true;
             }
             EngineEvent::SkillStatusesUpdated(list) => {
+                ctx.state.cli_repair_active = false;
                 ctx.state.skills = list;
             }
             EngineEvent::ToastNotice { level, message } => {
@@ -1255,6 +1274,7 @@ fn drain_engine_events(ctx_rc: &SharedCtx) -> Option<(bool, bool)> {
                 active_is_trained,
                 active_providers,
             } => {
+                ctx.state.models_scanning = false;
                 ctx.state.model_vision_supported = models
                     .iter()
                     .find(|m| m.id == ctx.state.base_model || m.calibrated_model_name == active_model)
@@ -1315,7 +1335,7 @@ fn drain_engine_events(ctx_rc: &SharedCtx) -> Option<(bool, bool)> {
         }
     }
 
-    Some((need_layout, ctx.state.training_in_progress))
+    Some((need_layout, ctx.state.any_async_active()))
 }
 
 fn read_edit_text(edit: HWND) -> String {
