@@ -1,6 +1,5 @@
 <p align="center">
-  <img src="assets/icon.png" width="140" alt="Raksaka Code Crab Logo" /><br/>
-  <img src="assets/banner.png" width="420" alt="Raksaka Code" />
+  <img src="assets/icon.png" width="115" valign="middle" alt="Raksaka Code Crab Logo" />&nbsp;&nbsp;&nbsp;<img src="assets/banner.png" width="380" valign="middle" alt="Raksaka Code" />
 </p>
 
 <p align="center">
