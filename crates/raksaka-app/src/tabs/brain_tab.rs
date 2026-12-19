@@ -205,7 +205,7 @@ pub fn draw_brain_tab(
             right: list_rect.right - repair_w - 20,
             bottom: list_rect.top + 32,
         },
-        "9 Default MECE Micro-Skills (Max <= 2 Skill & <= 6 Tool per Turn)",
+        "13 Default MECE Micro-Skills (Max <= 2 Skill & <= 6 Tool per Turn)",
         theme.font_ui_bold,
         colors::TEXT_PRIMARY,
         false,
@@ -237,8 +237,8 @@ pub fn draw_brain_tab(
         );
     }
 
-    let mut sy = list_rect.top + 40;
-    let row_h = 34;
+    let mut sy = list_rect.top + 38;
+    let row_h = 31;
     for skill in &state.skills {
         if sy + row_h > list_rect.bottom - 8 {
             break;

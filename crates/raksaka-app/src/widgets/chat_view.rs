@@ -765,26 +765,32 @@ fn draw_bubble(
     if is_active_last {
         let spin = state.spinner_char();
         let dots = state.dots();
-        let status_msg = match state.lifecycle {
-            raksaka_core::events::AgentLifecycleState::RoutingSkills => {
-                format!("{spin} Memilih skill{dots}")
+        let status_msg = if !state.processing_stage_label.is_empty()
+            && state.lifecycle != raksaka_core::events::AgentLifecycleState::AwaitingApproval
+        {
+            format!("{spin} {}{dots}", state.processing_stage_label)
+        } else {
+            match state.lifecycle {
+                raksaka_core::events::AgentLifecycleState::RoutingSkills => {
+                    format!("{spin} Memilih skill{dots}")
+                }
+                raksaka_core::events::AgentLifecycleState::LoadingModel => {
+                    format!("{spin} Memuat model ke RAM (tunggu sebentar){dots}")
+                }
+                raksaka_core::events::AgentLifecycleState::StreamingThinking => {
+                    format!("{spin} Sedang berpikir{dots}")
+                }
+                raksaka_core::events::AgentLifecycleState::ExecutingTool => {
+                    format!("{spin} Menjalankan tool{dots}")
+                }
+                raksaka_core::events::AgentLifecycleState::StreamingAnswer => {
+                    format!("{spin} Menulis jawaban{dots}")
+                }
+                raksaka_core::events::AgentLifecycleState::AwaitingApproval => {
+                    "⏸ Menunggu persetujuan tool...".to_string()
+                }
+                _ => format!("{spin} Memproses{dots}"),
             }
-            raksaka_core::events::AgentLifecycleState::LoadingModel => {
-                format!("{spin} Memuat model ke RAM (tunggu sebentar){dots}")
-            }
-            raksaka_core::events::AgentLifecycleState::StreamingThinking => {
-                format!("{spin} Sedang berpikir{dots}")
-            }
-            raksaka_core::events::AgentLifecycleState::ExecutingTool => {
-                format!("{spin} Menjalankan tool{dots}")
-            }
-            raksaka_core::events::AgentLifecycleState::StreamingAnswer => {
-                format!("{spin} Menulis jawaban{dots}")
-            }
-            raksaka_core::events::AgentLifecycleState::AwaitingApproval => {
-                "⏸ Menunggu persetujuan tool...".to_string()
-            }
-            _ => format!("{spin} Memproses{dots}"),
         };
         draw_text_line(
             hdc,

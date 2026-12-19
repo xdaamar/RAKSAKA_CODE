@@ -1286,6 +1286,7 @@ fn drain_engine_events(ctx_rc: &SharedCtx) -> Option<(bool, bool)> {
             EngineEvent::LifecycleChanged(lc) => {
                 ctx.state.lifecycle = lc;
                 if lc == AgentLifecycleState::Idle {
+                    ctx.state.processing_stage_label.clear();
                     if let Some(last) = ctx.state.bubbles.back_mut() {
                         last.finish_stream();
                     }
@@ -1481,6 +1482,9 @@ fn drain_engine_events(ctx_rc: &SharedCtx) -> Option<(bool, bool)> {
                     let bubble = ChatBubble::from_loaded_message(id, &msg, global_vis);
                     ctx.state.push_bubble(bubble);
                 }
+            }
+            EngineEvent::ProcessingStage { label, .. } => {
+                ctx.state.processing_stage_label = label;
             }
         }
     }

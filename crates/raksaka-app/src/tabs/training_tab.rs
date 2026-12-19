@@ -440,13 +440,26 @@ pub fn draw_training_tab(
         hdc,
         &RECT {
             left: train_rect.left + 12,
-            top: train_rect.top + 8,
+            top: train_rect.top + 6,
             right: train_rect.right - 12,
-            bottom: train_rect.top + 28,
+            bottom: train_rect.top + 24,
         },
         &format!("5-Stage Training Console — Target: {target_model} · User: {}", state.user_name),
         theme.font_ui_bold,
         colors::TEXT_PRIMARY,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+    );
+    draw_text_line_flags(
+        hdc,
+        &RECT {
+            left: train_rect.left + 12,
+            top: train_rect.top + 24,
+            right: train_rect.right - 12,
+            bottom: train_rect.top + 40,
+        },
+        "Pro Sampling: min_p=0.05 · Physical-Core num_thread · Adaptive num_ctx/num_batch",
+        theme.font_ui_small,
+        colors::INLINE_CODE,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
     );
 
@@ -470,9 +483,9 @@ pub fn draw_training_tab(
         hdc,
         RECT {
             left: train_rect.left + 12,
-            top: train_rect.top + 34,
+            top: train_rect.top + 48,
             right: train_rect.left + 12 + act_w,
-            bottom: train_rect.top + 62,
+            bottom: train_rect.top + 76,
         },
         act_lbl,
         theme.brush_bg,
@@ -494,9 +507,9 @@ pub fn draw_training_tab(
         hdc,
         RECT {
             left: train_rect.left + 20 + act_w,
-            top: train_rect.top + 30,
+            top: train_rect.top + 44,
             right: train_rect.right - 10,
-            bottom: train_rect.top + 72,
+            bottom: train_rect.top + 86,
         },
         "PROGRESS",
         &format!("{}% · {}{}", state.training_percent, state.training_stage, dots),
@@ -506,7 +519,7 @@ pub fn draw_training_tab(
 
     let log_box = RECT {
         left: train_rect.left + 10,
-        top: train_rect.top + 78,
+        top: train_rect.top + 92,
         right: train_rect.right - 10,
         bottom: train_rect.bottom - 10,
     };

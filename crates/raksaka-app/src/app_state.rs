@@ -313,6 +313,7 @@ pub struct AppState {
     pub calibration_failed: bool,
 
     pub lifecycle: AgentLifecycleState,
+    pub processing_stage_label: String,
     pub pace_mode: PaceMode,
     pub thinking_visible_global: bool,
     pub thinking_enabled: bool,
@@ -400,6 +401,7 @@ impl AppState {
             calibration_failed: false,
 
             lifecycle: AgentLifecycleState::Idle,
+            processing_stage_label: String::new(),
             pace_mode: PaceMode::Fast,
             thinking_visible_global: false,
             thinking_enabled: false,
