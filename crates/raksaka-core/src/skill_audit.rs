@@ -79,30 +79,30 @@ pub fn parse_skill_header(response_text: &str) -> Option<Vec<String>> {
         if trimmed.is_empty() {
             continue;
         }
-        // Check case-insensitively on the prefix
-        if trimmed.len() >= HEADER_PREFIX.len()
-            && trimmed[..HEADER_PREFIX.len()].eq_ignore_ascii_case(HEADER_PREFIX)
-        {
-            let rest = trimmed[HEADER_PREFIX.len()..].trim();
-            let rest_lower = rest.to_ascii_lowercase();
-            if rest.is_empty()
-                || rest_lower == "tidak ada (direct)"
-                || rest_lower == "tidak ada"
-                || rest_lower == "tidak ada skill"
-                || rest_lower == "direct"
-                || rest_lower == "direct (tanpa skill)"
-                || rest_lower == "tanpa skill"
-                || rest_lower == "none"
-                || rest == "-"
-            {
-                return Some(Vec::new());
+        // Check case-insensitively on the prefix without unsafe byte-index slicing
+        if let Some(prefix) = trimmed.get(..HEADER_PREFIX.len()) {
+            if prefix.eq_ignore_ascii_case(HEADER_PREFIX) {
+                let rest = trimmed.get(HEADER_PREFIX.len()..).unwrap_or("").trim();
+                let rest_lower = rest.to_ascii_lowercase();
+                if rest.is_empty()
+                    || rest_lower == "tidak ada (direct)"
+                    || rest_lower == "tidak ada"
+                    || rest_lower == "tidak ada skill"
+                    || rest_lower == "direct"
+                    || rest_lower == "direct (tanpa skill)"
+                    || rest_lower == "tanpa skill"
+                    || rest_lower == "none"
+                    || rest == "-"
+                {
+                    return Some(Vec::new());
+                }
+                let skills = rest
+                    .split(',')
+                    .map(|s| s.trim().trim_matches('`').to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                return Some(skills);
             }
-            let skills = rest
-                .split(',')
-                .map(|s| s.trim().trim_matches('`').to_string())
-                .filter(|s| !s.is_empty())
-                .collect();
-            return Some(skills);
         }
         // Only inspect the first non-empty line per PRD FR-03.3
         return None;
@@ -147,5 +147,22 @@ mod tests {
             SkillAuditVerifier::format_badge(&res2),
             "[⚠ Aktual Engine: Direct (Tanpa Skill)]"
         );
+    }
+
+    #[test]
+    fn emoji_and_unicode_never_panic_on_header_parse() {
+        let cases = [
+            "😎🔥🚀✅🧠⚡📌🇮🇩",
+            "👨‍💻Halo, ada yang bisa dibantu?",
+            "SKILL YANG DIPAKAI: 😎🔥🚀",
+            "SKILL YANG DIPAKAI: `live-docs`, `sec-audit`\n\nSiap! ✅",
+            "🚀🚀🚀 SKILL YANG DIPAKAI: web-client",
+        ];
+        for c in cases {
+            let _ = SkillAuditVerifier::verify(c, &[]);
+            let _ = SkillAuditVerifier::verify(c, &["live-docs".to_string()]);
+        }
+        let parsed = parse_skill_header("SKILL YANG DIPAKAI: 😎🔥🚀").unwrap();
+        assert_eq!(parsed, vec!["😎🔥🚀"]);
     }
 }

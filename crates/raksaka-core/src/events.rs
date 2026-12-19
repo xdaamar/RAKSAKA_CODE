@@ -84,6 +84,28 @@ pub struct HeavyProcessEntry {
 }
 
 #[derive(Debug, Clone)]
+pub struct SessionRosterEntry {
+    pub id: String,
+    pub title: String,
+    pub workspace_path: String,
+    pub message_count: usize,
+    pub size_bytes: u64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct LoadedSessionMessage {
+    pub role: String,
+    pub raw_content: String,
+    pub thinking_content: String,
+    pub thinking_duration_ms: u64,
+    pub thinking_tokens: u32,
+    pub reported_skills: String,
+    pub actual_skills: String,
+    pub audit_status: String,
+}
+
+#[derive(Debug, Clone)]
 pub enum UiCommand {
     SendPrompt {
         session_id: String,
@@ -109,6 +131,7 @@ pub enum UiCommand {
         base_model: String,
     },
     SetThinkingVisible(bool),
+    SetThinkingEnabled(bool),
     SetPaceMode(PaceMode), // Fast | Deep
     ToggleSkill {
         skill_id: String,
@@ -146,6 +169,14 @@ pub enum UiCommand {
     ForceKillProcess {
         pid: u32,
     },
+    NewSession,
+    LoadSession {
+        session_id: String,
+    },
+    DeleteSession {
+        session_id: String,
+    },
+    RefreshSessions,
 }
 
 #[derive(Debug, Clone)]
@@ -215,12 +246,23 @@ pub enum EngineEvent {
         ram_usable_mb: u64,
         recommendation: String,
     },
+    ThinkingEnabledChanged(bool),
+    SessionsUpdated {
+        sessions: Vec<SessionRosterEntry>,
+        active_session_id: String,
+        total_size_bytes: u64,
+    },
+    SessionLoaded {
+        session_id: String,
+        messages: Vec<LoadedSessionMessage>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentLifecycleState {
     Idle,
     RoutingSkills,
+    LoadingModel,
     StreamingThinking,
     StreamingAnswer,
     ExecutingTool,
@@ -262,4 +304,6 @@ pub struct HardwareSnapshot {
     pub tokens_per_sec: f32,
     pub ctx_used: u32,
     pub ctx_limit: u32,
+    pub is_llm_busy: bool,
+    pub baseline_ram_mb: u64,
 }

@@ -1,8 +1,9 @@
 use crate::budgeter::{ContextBudgeter, PromptMessage, PromptRole};
 use crate::events::{
-    AgentLifecycleState, EngineEvent, FormattedDelta, HardwareSnapshot, HealthAlertPayload,
-    HealthLevel, HeavyProcessEntry, ModelRosterEntry, PaceMode, SkillRuntimeStatus,
-    StructuredLogEntry, ToolApprovalCard, UiCommand,
+    AgentLifecycleState, AuditStatus, EngineEvent, FormattedDelta, HardwareSnapshot,
+    HealthAlertPayload, HealthLevel, HeavyProcessEntry, LoadedSessionMessage, ModelRosterEntry,
+    PaceMode, SessionRosterEntry, SkillRuntimeStatus, StructuredLogEntry, ToolApprovalCard,
+    UiCommand,
 };
 use crate::lifecycle::{IdempotencyGuard, LifecycleMachine, LoopBreaker};
 use crate::skill_audit::SkillAuditVerifier;
@@ -12,13 +13,14 @@ use raksaka_guard::{
     TempSource as GuardTempSource, ThermalSensor, WinTelemetrySampler,
 };
 use raksaka_llm::{
-    chat_stream_openai_compat, discover_local_models, estimate_ram_fit, prepare_image_from_path,
-    repair_tool_json, ChatMessage, ChatOptions, ChatRequest, DiscoveryReport, LocalProvider,
-    OllamaClient, OllamaToolCall, OllamaToolFunction, RamFitLevel, VisionCapabilityCache,
+    build_model_profile, chat_stream_openai_compat, discover_local_models, estimate_ram_fit,
+    extract_tool_call_blocks, prepare_image_from_path, repair_tool_json, ChatMessage, ChatOptions,
+    ChatRequest, DiscoveryReport, LocalProvider, OllamaClient, OllamaToolCall, OllamaToolFunction,
+    RamFitLevel, VisionCapabilityCache,
 };
 use raksaka_memory::{
     now_unix_secs, CalibratedModelRecord, ExecutedToolRecord as DbExecutedToolRecord, MemoryStore,
-    SessionCheckpoint,
+    SessionCheckpoint, StoredMessage,
 };
 use raksaka_skills::{
     calibrate_brain, calibrated_model_slug, compute_rules_sha256, load_builtin_core_prompt,
@@ -28,12 +30,15 @@ use raksaka_skills::{
 };
 use raksaka_tools::code_reader::{format_outline, list_dir, outline_file, read_range};
 use raksaka_tools::fs_atomic::{apply_patch_atomic, undo_last_turn_db, MemoryUndoAdapter};
+use raksaka_tools::live_docs::fetch_live_docs;
 use raksaka_tools::safety_gate::{RiskClassifier, RiskLevel, ToolRiskInput};
 use raksaka_tools::search::{search_code, SearchOptions};
+use raksaka_tools::sec_scanner::scan_workspace_security;
 use raksaka_tools::shell_exec::run_guarded_command;
 use raksaka_tools::web_tier1::WebTier1Client;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -72,6 +77,16 @@ pub struct ActiveTurnState {
     pub loop_breaker: LoopBreaker,
 }
 
+/// Lock-free metrics shared between inference loop and the independent 1-second telemetry task.
+#[derive(Default)]
+struct LiveInferenceMetrics {
+    tokens_per_sec_x100: AtomicU64,
+    ctx_used: AtomicU32,
+    ctx_limit: AtomicU32,
+    is_llm_busy: AtomicBool,
+    baseline_ram_mb: AtomicU64,
+}
+
 /// Core orchestrator wiring LLM, Skills, Guard, Memory, and Tools over `UiCommand` <-> `EngineEvent`.
 pub struct AgentEngine {
     config: AgentConfig,
@@ -94,9 +109,11 @@ pub struct AgentEngine {
     budgeter: ContextBudgeter,
     pace_mode: PaceMode,
     thinking_visible: bool,
+    thinking_enabled: bool,
+    active_session_id: String,
+    live_metrics: Arc<LiveInferenceMetrics>,
     last_ram_avail_mb: u64,
     usable_ram_mb: u64,
-    last_health_level: HealthLevel,
     active_turn: Option<ActiveTurnState>,
     turn_counter: i64,
     event_tx: mpsc::Sender<EngineEvent>,
@@ -146,93 +163,119 @@ impl AgentEngine {
             budgeter: ContextBudgeter::default(),
             pace_mode: PaceMode::Fast,
             thinking_visible: false,
+            thinking_enabled: false,
+            active_session_id: format!("session-{}", now_unix_secs()),
+            live_metrics: Arc::new(LiveInferenceMetrics::default()),
             last_ram_avail_mb: 8192,
             usable_ram_mb: 14028,
-            last_health_level: HealthLevel::Normal,
             active_turn: None,
             turn_counter: 0,
             event_tx,
         })
     }
 
-    /// Run the main command + hardware telemetry event loop.
+    /// Run the main command loop alongside an independent 1-second hardware telemetry task.
     pub async fn run(mut self, mut cmd_rx: mpsc::Receiver<UiCommand>) {
-        let mut telemetry = WinTelemetrySampler::new();
-        let initial_mem = telemetry.sample_memory();
+        let mut init_telemetry = WinTelemetrySampler::new();
+        let initial_mem = init_telemetry.sample_memory();
         self.last_ram_avail_mb = initial_mem.ram_avail_mb;
         if initial_mem.ram_usable_mb > 0 {
             self.usable_ram_mb = initial_mem.ram_usable_mb;
         }
-        self.emit_startup_state().await;
+        self.live_metrics
+            .baseline_ram_mb
+            .store(initial_mem.ram_used_mb, Ordering::Relaxed);
+        self.live_metrics
+            .ctx_limit
+            .store(self.budgeter.num_ctx, Ordering::Relaxed);
 
-        let thermal = ThermalSensor::new();
-        let mut hysteresis = HysteresisEngine::new();
-        let mut tick = tokio::time::interval(Duration::from_secs(2));
+        // Spawn independent 1-second telemetry task so HardwareTick keeps updating even during inference/training.
+        let telemetry_cancel = CancellationToken::new();
+        let cancel_bg = telemetry_cancel.clone();
+        let tx_bg = self.event_tx.clone();
+        let metrics_bg = Arc::clone(&self.live_metrics);
+        tokio::spawn(async move {
+            let mut telemetry = WinTelemetrySampler::new();
+            let thermal = ThermalSensor::new();
+            let mut hysteresis = HysteresisEngine::new();
+            let mut last_health = HealthLevel::Normal;
+            let mut tick = tokio::time::interval(Duration::from_secs(1));
+            loop {
+                tokio::select! {
+                    _ = cancel_bg.cancelled() => break,
+                    _ = tick.tick() => {
+                        let mem = telemetry.sample_memory();
+                        let cpu = telemetry.sample_cpu_and_clock();
+                        let th = thermal.sample(&cpu);
+                        let guard_lvl = hysteresis.update(
+                            &HysteresisInput {
+                                temp_celsius: th.temp_celsius,
+                                throttling_detected: th.throttling_detected,
+                                ram_avail_mb: mem.ram_avail_mb,
+                                pagefile_delta_mb: mem.pagefile_delta_mb,
+                            },
+                            Instant::now(),
+                        );
+                        let health_level = map_health_level(guard_lvl);
+                        let is_busy = metrics_bg.is_llm_busy.load(Ordering::Relaxed);
+                        if !is_busy {
+                            metrics_bg
+                                .baseline_ram_mb
+                                .store(mem.ram_used_mb, Ordering::Relaxed);
+                        }
+                        let tps = metrics_bg.tokens_per_sec_x100.load(Ordering::Relaxed) as f32 / 100.0;
+                        let ctx_used = metrics_bg.ctx_used.load(Ordering::Relaxed);
+                        let ctx_limit = metrics_bg.ctx_limit.load(Ordering::Relaxed);
+                        let baseline_ram_mb = metrics_bg.baseline_ram_mb.load(Ordering::Relaxed);
 
-        loop {
-            tokio::select! {
-                _ = tick.tick() => {
-                    let mem = telemetry.sample_memory();
-                    let cpu = telemetry.sample_cpu_and_clock();
-                    let th = thermal.sample(&cpu);
-                    let guard_lvl = hysteresis.update(
-                        &HysteresisInput {
-                            temp_celsius: th.temp_celsius,
-                            throttling_detected: th.throttling_detected,
+                        let snap = HardwareSnapshot {
+                            ram_used_mb: mem.ram_used_mb,
+                            ram_usable_mb: mem.ram_usable_mb,
                             ram_avail_mb: mem.ram_avail_mb,
                             pagefile_delta_mb: mem.pagefile_delta_mb,
-                        },
-                        Instant::now(),
-                    );
-                    self.last_ram_avail_mb = mem.ram_avail_mb;
-                    if mem.ram_usable_mb > 0 {
-                        self.usable_ram_mb = mem.ram_usable_mb;
-                    }
-                    self.budgeter.update_for_ram(mem.ram_avail_mb);
-                    let health_level = map_health_level(guard_lvl);
+                            raksaka_rss_kb: mem.raksaka_rss_kb,
+                            ollama_rss_mb: mem.ollama_rss_mb,
+                            cpu_percent: cpu.cpu_percent,
+                            temp_celsius: th.temp_celsius,
+                            temp_source: map_temp_source(th.source),
+                            health_level,
+                            tokens_per_sec: tps,
+                            ctx_used,
+                            ctx_limit,
+                            is_llm_busy: is_busy,
+                            baseline_ram_mb,
+                        };
+                        let _ = tx_bg.try_send(EngineEvent::HardwareTick(snap));
 
-                    let snap = HardwareSnapshot {
-                        ram_used_mb: mem.ram_used_mb,
-                        ram_usable_mb: mem.ram_usable_mb,
-                        ram_avail_mb: mem.ram_avail_mb,
-                        pagefile_delta_mb: mem.pagefile_delta_mb,
-                        raksaka_rss_kb: mem.raksaka_rss_kb,
-                        ollama_rss_mb: mem.ollama_rss_mb,
-                        cpu_percent: cpu.cpu_percent,
-                        temp_celsius: th.temp_celsius,
-                        temp_source: map_temp_source(th.source),
-                        health_level,
-                        tokens_per_sec: 0.0,
-                        ctx_used: 0,
-                        ctx_limit: self.budgeter.num_ctx,
-                    };
-                    let _ = self.event_tx.send(EngineEvent::HardwareTick(snap)).await;
-
-                    if health_level != self.last_health_level {
-                        self.last_health_level = health_level;
-                        if health_level != HealthLevel::Normal {
-                            let _ = self.event_tx.send(EngineEvent::HealthAlert(HealthAlertPayload {
-                                level: health_level,
-                                title: if health_level == HealthLevel::BreakRecommended {
-                                    "Break Recommended".to_string()
-                                } else {
-                                    "Hardware Advisory".to_string()
-                                },
-                                message: format!(
-                                    "RAM avail {} MB, temp {:?}°C",
-                                    mem.ram_avail_mb, th.temp_celsius
-                                ),
-                                recommend_pause: health_level == HealthLevel::BreakRecommended,
-                            })).await;
+                        if health_level != last_health {
+                            last_health = health_level;
+                            if health_level != HealthLevel::Normal {
+                                let _ = tx_bg.try_send(EngineEvent::HealthAlert(HealthAlertPayload {
+                                    level: health_level,
+                                    title: if health_level == HealthLevel::BreakRecommended {
+                                        "Break Recommended".to_string()
+                                    } else {
+                                        "Hardware Advisory".to_string()
+                                    },
+                                    message: format!(
+                                        "RAM avail {} MB, temp {:?}°C",
+                                        mem.ram_avail_mb, th.temp_celsius
+                                    ),
+                                    recommend_pause: health_level == HealthLevel::BreakRecommended,
+                                }));
+                            }
                         }
                     }
                 }
-                cmd = cmd_rx.recv() => {
-                    let Some(command) = cmd else { break; };
-                    self.handle_command(command, &mut cmd_rx).await;
-                }
             }
+        });
+
+        self.emit_startup_state().await;
+
+        while let Some(command) = cmd_rx.recv().await {
+            self.handle_command(command, &mut cmd_rx).await;
         }
+        telemetry_cancel.cancel();
     }
 
     async fn emit_startup_state(&mut self) {
@@ -261,6 +304,13 @@ impl AgentEngine {
                 self.active_endpoint = ep;
             }
         }
+        if let Ok(Some(th)) = self.memory.get_setting("thinking_enabled") {
+            self.thinking_enabled = th == "true" || th == "1";
+        }
+        let _ = self
+            .event_tx
+            .send(EngineEvent::ThinkingEnabledChanged(self.thinking_enabled))
+            .await;
 
         let statuses = self.build_skill_statuses();
         let _ = self
@@ -268,6 +318,7 @@ impl AgentEngine {
             .send(EngineEvent::SkillStatusesUpdated(statuses))
             .await;
 
+        self.emit_sessions_updated().await;
         self.refresh_models_and_emit(None).await;
         self.emit_process_advisor().await;
 
@@ -314,6 +365,22 @@ impl AgentEngine {
         self.emit_models_roster().await;
     }
 
+    fn resolve_calibrated_model_name(&self, base_model: &str, provider: LocalProvider) -> String {
+        if let Ok(Some(rec)) = self
+            .memory
+            .get_calibrated_model(base_model, provider.as_str())
+        {
+            if !rec.calibrated_model_name.trim().is_empty() {
+                return rec.calibrated_model_name;
+            }
+        }
+        if provider == LocalProvider::Ollama {
+            calibrated_model_slug(base_model)
+        } else {
+            base_model.to_string()
+        }
+    }
+
     async fn emit_models_roster(&mut self) {
         let rules_tpl = load_builtin_core_prompt(Some(&self.config.rules_path))
             .unwrap_or_else(|_| CalibrationConfig::default().system_prompt);
@@ -321,15 +388,12 @@ impl AgentEngine {
 
         let mut roster = Vec::with_capacity(self.last_discovery.models.len());
         let mut active_trained = false;
-        let mut active_calibrated_name = self.config.base_model.clone();
+        let mut active_calibrated_name =
+            self.resolve_calibrated_model_name(&self.config.base_model, self.active_provider);
 
         for m in &self.last_discovery.models {
             let prov_str = m.provider.as_str();
-            let calibrated_name = if m.provider == LocalProvider::Ollama {
-                calibrated_model_slug(&m.id)
-            } else {
-                m.id.clone()
-            };
+            let calibrated_name = self.resolve_calibrated_model_name(&m.id, m.provider);
 
             let db_rec = self
                 .memory
@@ -357,11 +421,7 @@ impl AgentEngine {
 
             if m.id == self.config.base_model && m.provider == self.active_provider {
                 active_trained = is_trained;
-                active_calibrated_name = if is_trained && m.provider == LocalProvider::Ollama {
-                    calibrated_name.clone()
-                } else {
-                    m.id.clone()
-                };
+                active_calibrated_name = calibrated_name.clone();
             }
 
             let size_gb = m
@@ -524,6 +584,94 @@ impl AgentEngine {
         match command {
             UiCommand::SetPaceMode(mode) => self.pace_mode = mode,
             UiCommand::SetThinkingVisible(vis) => self.thinking_visible = vis,
+            UiCommand::SetThinkingEnabled(enabled) => {
+                self.thinking_enabled = enabled;
+                let _ = self
+                    .memory
+                    .set_setting("thinking_enabled", if enabled { "true" } else { "false" });
+                let _ = self
+                    .event_tx
+                    .send(EngineEvent::ThinkingEnabledChanged(enabled))
+                    .await;
+                self.emit_toast(
+                    "INFO",
+                    if enabled {
+                        "Thinking mode aktif (model akan bernalar sebelum menjawab)."
+                    } else {
+                        "Thinking mode nonaktif (respon cepat)."
+                    },
+                )
+                .await;
+            }
+            UiCommand::NewSession => {
+                let new_id = format!("session-{}", now_unix_secs());
+                self.active_session_id = new_id.clone();
+                let _ = self
+                    .event_tx
+                    .send(EngineEvent::SessionLoaded {
+                        session_id: new_id,
+                        messages: Vec::new(),
+                    })
+                    .await;
+                self.emit_sessions_updated().await;
+            }
+            UiCommand::LoadSession { session_id } => {
+                self.active_session_id = session_id.clone();
+                let stored = self
+                    .memory
+                    .load_session_messages(&session_id, 40)
+                    .unwrap_or_default();
+                let messages = stored
+                    .into_iter()
+                    .map(|m| LoadedSessionMessage {
+                        role: m.role,
+                        raw_content: m.raw_content,
+                        thinking_content: m.thinking_content,
+                        thinking_duration_ms: m.thinking_duration_ms,
+                        thinking_tokens: m.thinking_tokens,
+                        reported_skills: m.reported_skills,
+                        actual_skills: m.actual_skills,
+                        audit_status: m.audit_status,
+                    })
+                    .collect();
+                let _ = self
+                    .event_tx
+                    .send(EngineEvent::SessionLoaded {
+                        session_id,
+                        messages,
+                    })
+                    .await;
+                self.emit_sessions_updated().await;
+            }
+            UiCommand::DeleteSession { session_id } => {
+                if let Err(e) = self.memory.delete_session_and_reclaim(&session_id) {
+                    self.emit_toast("WARN", &format!("Gagal menghapus sesi: {e}"))
+                        .await;
+                } else {
+                    if self.active_session_id == session_id {
+                        let next_id = self
+                            .memory
+                            .list_sessions_with_sizes()
+                            .ok()
+                            .and_then(|v| v.into_iter().next().map(|s| s.id))
+                            .unwrap_or_else(|| format!("session-{}", now_unix_secs()));
+                        self.active_session_id = next_id.clone();
+                        let _ = self
+                            .event_tx
+                            .send(EngineEvent::SessionLoaded {
+                                session_id: next_id,
+                                messages: Vec::new(),
+                            })
+                            .await;
+                    }
+                    self.emit_sessions_updated().await;
+                    self.emit_toast("INFO", "Sesi & data lokal berhasil dihapus.")
+                        .await;
+                }
+            }
+            UiCommand::RefreshSessions => {
+                self.emit_sessions_updated().await;
+            }
             UiCommand::ToggleSkill { skill_id, enabled } => {
                 if enabled {
                     self.disabled_skills.remove(&skill_id);
@@ -625,6 +773,8 @@ impl AgentEngine {
                 self.config.base_model = base_model.clone();
                 self.active_provider = parse_provider(&provider);
                 self.active_endpoint = endpoint.clone();
+                self.config.model_name =
+                    self.resolve_calibrated_model_name(&base_model, self.active_provider);
                 let _ = self.memory.set_setting("base_model", &base_model);
                 let _ = self.memory.set_setting("active_provider", &provider);
                 let _ = self.memory.set_setting("active_endpoint", &endpoint);
@@ -800,6 +950,11 @@ impl AgentEngine {
                 Box::pin(self.execute_resume(&session_id, cmd_rx)).await;
             }
             UiCommand::RunOneClickCalibration { base_model } => {
+                let target_model =
+                    self.resolve_calibrated_model_name(&base_model, self.active_provider);
+                if base_model == self.config.base_model {
+                    self.config.model_name = target_model.clone();
+                }
                 let _ = self
                     .event_tx
                     .send(EngineEvent::CalibrationProgress {
@@ -807,7 +962,7 @@ impl AgentEngine {
                         total: 2,
                         message: format!(
                             "Baking {} from {} (for {})...",
-                            self.config.model_name, base_model, self.user_name
+                            target_model, base_model, self.user_name
                         ),
                         done: false,
                         success: true,
@@ -816,7 +971,7 @@ impl AgentEngine {
                 let mut cfg = CalibrationConfig::from_rules_file(&self.config.rules_path)
                     .unwrap_or_default();
                 cfg.base_model = base_model;
-                cfg.target_model = self.config.model_name.clone();
+                cfg.target_model = target_model;
                 cfg.user_name = self.user_name.clone();
                 match Box::pin(calibrate_brain(&self.llm, &cfg, CancellationToken::new())).await {
                     Ok(report) => {
@@ -1074,6 +1229,37 @@ impl AgentEngine {
     ) {
         self.turn_counter += 1;
         let turn_id = self.turn_counter;
+        self.active_session_id = session_id.clone();
+
+        // Persist session & user message locally (Pillar 5)
+        let _ = self.memory.ensure_session(
+            &session_id,
+            &self.config.workspace_root.to_string_lossy(),
+            &self.config.model_name,
+            &user_text,
+        );
+        let _ = self.memory.save_message(
+            &session_id,
+            &StoredMessage {
+                id: 0,
+                role: "user".to_string(),
+                raw_content: user_text.clone(),
+                thinking_content: String::new(),
+                thinking_duration_ms: 0,
+                thinking_tokens: 0,
+                reported_skills: String::new(),
+                actual_skills: String::new(),
+                audit_status: String::new(),
+                created_at: now_unix_secs(),
+            },
+        );
+        self.emit_sessions_updated().await;
+
+        self.live_metrics.is_llm_busy.store(true, Ordering::Relaxed);
+        self.live_metrics.tokens_per_sec_x100.store(0, Ordering::Relaxed);
+        self.live_metrics
+            .ctx_limit
+            .store(self.budgeter.num_ctx, Ordering::Relaxed);
 
         // 1. Pre-flight Vision Check (FR-06.2 / FR-06.3)
         let mut prepared_images: Option<Vec<String>> = None;
@@ -1122,7 +1308,33 @@ impl AgentEngine {
             Vec::new()
         };
         let route = self.router.route(&user_text, &signals, &effective_avail);
-        let tool_schemas = build_tool_schemas(&route.allowed_tools);
+        let active_size_bytes = self
+            .last_discovery
+            .models
+            .iter()
+            .find(|m| m.id == self.config.base_model && m.provider == self.active_provider)
+            .and_then(|m| m.size_bytes);
+        let model_profile = build_model_profile(
+            &self.config.base_model,
+            active_size_bytes,
+            self.usable_ram_mb,
+        );
+        let effective_num_ctx = self.budgeter.num_ctx.min(model_profile.recommended_num_ctx);
+        self.live_metrics
+            .ctx_limit
+            .store(effective_num_ctx, Ordering::Relaxed);
+        let tool_schemas =
+            build_tool_schemas_with_limit(&route.allowed_tools, model_profile.max_tools_per_turn);
+
+        if model_profile.is_tight_12b_plus && self.last_ram_avail_mb < model_profile.min_free_ram_mb
+        {
+            let warn_msg = format!(
+                "RAM tersedia {} MB (< {} MB untuk model 12B+). Tutup aplikasi berat di Models & Training → Process RAM Advisor agar tidak terpotong.",
+                self.last_ram_avail_mb, model_profile.min_free_ram_mb
+            );
+            self.emit_log("WARN", "GUARD", &warn_msg).await;
+            self.emit_toast("WARN", &warn_msg).await;
+        }
 
         self.active_turn = Some(ActiveTurnState {
             session_id: session_id.clone(),
@@ -1174,7 +1386,8 @@ impl AgentEngine {
         let addendum = (!addendum_parts.is_empty()).then(|| addendum_parts.join("\n"));
         let mut history = vec![PromptMessage::user(&user_text)];
 
-        // 4. Agentic Loop (LLM Stream <-> Tool Execution)
+        // 4. Agentic Loop (LLM Stream <-> Tool Execution + Anti-Cutoff Auto-Continue)
+        let mut auto_continues: u8 = 0;
         for _step in 0..8 {
             let Some(turn) = &self.active_turn else { break };
             let cancel = turn.cancel.clone();
@@ -1204,20 +1417,29 @@ impl AgentEngine {
                 }
             }
 
+            let request_model =
+                if self.active_provider == LocalProvider::Ollama && !self.active_is_trained {
+                    self.config.base_model.clone()
+                } else {
+                    self.config.model_name.clone()
+                };
             let req = ChatRequest {
-                model: self.config.model_name.clone(),
+                model: request_model,
                 messages: llm_messages,
                 stream: true,
-                think: Some(self.pace_mode == PaceMode::Deep),
+                think: model_profile.supports_think_param.then_some(self.thinking_enabled),
                 tools: (!tool_schemas.is_empty()).then(|| tool_schemas.clone()),
                 options: Some(ChatOptions {
-                    num_ctx: Some(self.budgeter.num_ctx),
+                    num_ctx: Some(effective_num_ctx),
+                    num_predict: Some(model_profile.recommended_num_predict),
                     temperature: Some(0.2),
                     top_p: Some(0.9),
                     repeat_penalty: Some(1.08),
                 }),
                 keep_alive: None,
             };
+
+            self.set_lifecycle(AgentLifecycleState::LoadingModel).await;
 
             let stream_res = match self.active_provider {
                 LocalProvider::Ollama => self.llm.chat_stream(req, cancel.clone()).await,
@@ -1251,8 +1473,12 @@ impl AgentEngine {
 
             let started = Instant::now();
             let mut think_tokens: u32 = 0;
+            let mut answer_tokens: u32 = 0;
+            let mut think_elapsed_ms: u64 = 0;
             let mut step_answer = String::new();
             let mut step_tool_calls: Vec<OllamaToolCall> = Vec::new();
+            let mut last_done_reason: Option<String> = None;
+            let mut stream_err: Option<String> = None;
 
             loop {
                 tokio::select! {
@@ -1262,21 +1488,39 @@ impl AgentEngine {
                                 if let Some(td) = chunk.thinking_delta {
                                     self.set_lifecycle(AgentLifecycleState::StreamingThinking).await;
                                     think_tokens += (td.len() as u32 / 4).max(1);
+                                    think_elapsed_ms = started.elapsed().as_millis() as u64;
                                     if let Some(t) = &mut self.active_turn {
                                         t.partial_thinking.push_str(&td);
                                     }
+                                    let secs = started.elapsed().as_secs_f32().max(0.1);
+                                    let tps = (think_tokens + answer_tokens) as f32 / secs;
+                                    self.live_metrics
+                                        .tokens_per_sec_x100
+                                        .store((tps * 100.0) as u64, Ordering::Relaxed);
+                                    self.live_metrics
+                                        .ctx_used
+                                        .store(think_tokens + answer_tokens, Ordering::Relaxed);
                                     let _ = self.event_tx.send(EngineEvent::ThinkingDelta {
-                                        elapsed_ms: started.elapsed().as_millis() as u64,
+                                        elapsed_ms: think_elapsed_ms,
                                         token_count: think_tokens,
                                         delta: td,
                                     }).await;
                                 }
                                 if let Some(cd) = chunk.content_delta {
                                     self.set_lifecycle(AgentLifecycleState::StreamingAnswer).await;
+                                    answer_tokens += (cd.len() as u32 / 4).max(1);
                                     step_answer.push_str(&cd);
                                     if let Some(t) = &mut self.active_turn {
                                         t.partial_response.push_str(&cd);
                                     }
+                                    let secs = started.elapsed().as_secs_f32().max(0.1);
+                                    let tps = (think_tokens + answer_tokens) as f32 / secs;
+                                    self.live_metrics
+                                        .tokens_per_sec_x100
+                                        .store((tps * 100.0) as u64, Ordering::Relaxed);
+                                    self.live_metrics
+                                        .ctx_used
+                                        .store(think_tokens + answer_tokens, Ordering::Relaxed);
                                     let _ = self.event_tx.send(EngineEvent::FormattedStreamDelta(
                                         FormattedDelta::PlainText(cd),
                                     )).await;
@@ -1284,12 +1528,17 @@ impl AgentEngine {
                                 if !chunk.tool_calls.is_empty() {
                                     step_tool_calls.extend(chunk.tool_calls);
                                 }
+                                if chunk.done_reason.is_some() {
+                                    last_done_reason = chunk.done_reason;
+                                }
                                 if chunk.done {
                                     break;
                                 }
                             }
                             Some(Err(e)) => {
-                                self.emit_log("WARN", "LLM", &e.to_string()).await;
+                                let err_str = e.to_string();
+                                self.emit_log("WARN", "LLM", &err_str).await;
+                                stream_err = Some(err_str);
                                 break;
                             }
                             None => break,
@@ -1297,6 +1546,7 @@ impl AgentEngine {
                     }
                     Some(cmd) = cmd_rx.recv() => {
                         if let UiCommand::PauseForBreak { unload_model_immediately } = cmd {
+                            self.live_metrics.is_llm_busy.store(false, Ordering::Relaxed);
                             self.execute_pause(unload_model_immediately, "user_click").await;
                             return;
                         }
@@ -1304,22 +1554,65 @@ impl AgentEngine {
                 }
             }
 
+            if let Some(err) = stream_err {
+                let notice = format!("\n\n[⚠ Stream terputus di tengah jalan: {err}]");
+                let _ = self
+                    .event_tx
+                    .send(EngineEvent::FormattedStreamDelta(FormattedDelta::PlainText(
+                        notice.clone(),
+                    )))
+                    .await;
+                step_answer.push_str(&notice);
+            }
+
             if step_tool_calls.is_empty() {
                 step_tool_calls = extract_fallback_tool_calls(&step_answer);
             }
 
             if step_tool_calls.is_empty() {
-                let actual_skills = self
+                if last_done_reason.as_deref() == Some("length") && auto_continues < 1 {
+                    auto_continues += 1;
+                    self.emit_log("INFO", "LLM", "done_reason=length — auto-continuing response")
+                        .await;
+                    history.push(PromptMessage::assistant(&step_answer));
+                    history.push(PromptMessage::user(
+                        "Lanjutkan jawabanmu tepat dari kata terakhir tanpa mengulang.",
+                    ));
+                    continue;
+                }
+
+                let (actual_skills, full_thinking) = self
                     .active_turn
                     .as_ref()
-                    .map(|t| t.active_skills.clone())
+                    .map(|t| (t.active_skills.clone(), t.partial_thinking.clone()))
                     .unwrap_or_default();
                 let audit = SkillAuditVerifier::verify(&step_answer, &actual_skills);
-                let audit_match = audit.status == crate::events::AuditStatus::Verified;
+                let audit_match = audit.status == AuditStatus::Verified;
+                let audit_status_str = match audit.status {
+                    AuditStatus::Verified => "Verified",
+                    AuditStatus::Mismatch => "Mismatch",
+                    AuditStatus::MissingHeader => "MissingHeader",
+                };
                 for s in &actual_skills {
                     let _ = self.memory.record_skill_invocation(s, true, audit_match);
                 }
+                let _ = self.memory.save_message(
+                    &session_id,
+                    &StoredMessage {
+                        id: 0,
+                        role: "assistant".to_string(),
+                        raw_content: step_answer.clone(),
+                        thinking_content: full_thinking,
+                        thinking_duration_ms: think_elapsed_ms,
+                        thinking_tokens: think_tokens,
+                        reported_skills: audit.reported_by_llm.join(", "),
+                        actual_skills: audit.actual_by_engine.join(", "),
+                        audit_status: audit_status_str.to_string(),
+                        created_at: now_unix_secs(),
+                    },
+                );
                 let _ = self.event_tx.send(EngineEvent::SkillAuditVerified(audit)).await;
+                self.emit_sessions_updated().await;
                 break;
             }
 
@@ -1389,6 +1682,7 @@ impl AgentEngine {
                                 ),
                             )
                             .await;
+                            self.live_metrics.is_llm_busy.store(false, Ordering::Relaxed);
                             self.active_turn = None;
                             self.set_lifecycle(AgentLifecycleState::Idle).await;
                             return;
@@ -1399,6 +1693,7 @@ impl AgentEngine {
             }
         }
 
+        self.live_metrics.is_llm_busy.store(false, Ordering::Relaxed);
         self.active_turn = None;
         self.set_lifecycle(AgentLifecycleState::Idle).await;
     }
@@ -1565,6 +1860,25 @@ impl AgentEngine {
                     next_skills, next_tools
                 ))
             }
+            "live_docs_lookup" => {
+                let query = args["query"].as_str().unwrap_or("");
+                let lib_hint = args["library_hint"].as_str();
+                let cache_key = format!(
+                    "live_docs:{}:{}",
+                    lib_hint.unwrap_or(""),
+                    query.trim().to_ascii_lowercase()
+                );
+                if let Ok(Some(cached)) = self.memory.get_docs_cache(&cache_key) {
+                    return Ok(cached.content_summary);
+                }
+                let result = fetch_live_docs(query, lib_hint).await?;
+                let _ = self.memory.put_docs_cache(&cache_key, &result, Some(86_400));
+                Ok(result)
+            }
+            "sec_audit_scan" => {
+                let target = args["subpath"].as_str();
+                scan_workspace_security(&self.config.workspace_root, target)
+            }
             other => Err(format!("Unknown tool '{other}'")),
         }
     }
@@ -1652,6 +1966,32 @@ impl AgentEngine {
             })
             .await;
     }
+
+    async fn emit_sessions_updated(&self) {
+        let sessions = self
+            .memory
+            .list_sessions_with_sizes()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|s| SessionRosterEntry {
+                id: s.id,
+                title: s.title,
+                workspace_path: s.workspace_path,
+                message_count: s.message_count,
+                size_bytes: s.size_bytes,
+                updated_at: s.updated_at,
+            })
+            .collect();
+        let total_size_bytes = self.memory.total_sessions_size_bytes().unwrap_or(0);
+        let _ = self
+            .event_tx
+            .send(EngineEvent::SessionsUpdated {
+                sessions,
+                active_session_id: self.active_session_id.clone(),
+                total_size_bytes,
+            })
+            .await;
+    }
 }
 
 fn parse_provider(raw: &str) -> LocalProvider {
@@ -1665,18 +2005,27 @@ fn parse_provider(raw: &str) -> LocalProvider {
 
 /// Build OpenAI-compatible Ollama function tool schemas for up to 6 active tools per turn.
 pub fn build_tool_schemas(allowed_tools: &[String]) -> Vec<serde_json::Value> {
+    build_tool_schemas_with_limit(allowed_tools, 6)
+}
+
+/// Build OpenAI-compatible Ollama function tool schemas capped to `max_tools` per turn.
+pub fn build_tool_schemas_with_limit(
+    allowed_tools: &[String],
+    max_tools: usize,
+) -> Vec<serde_json::Value> {
+    let cap = max_tools.max(1);
     let mut names: Vec<String> = Vec::new();
     for t in allowed_tools {
         if !names.contains(t) {
             names.push(t.clone());
         }
     }
-    for core in ["list_dir", "run_powershell"] {
-        if names.len() < 6 && !names.iter().any(|n| n == core) {
+    for core in ["list_dir", "run_powershell", "live_docs_lookup", "sec_audit_scan"] {
+        if names.len() < cap && !names.iter().any(|n| n == core) {
             names.push(core.to_string());
         }
     }
-    names.truncate(6);
+    names.truncate(cap);
 
     names
         .iter()
@@ -1767,6 +2116,26 @@ fn tool_schema_for(name: &str) -> Option<serde_json::Value> {
                 "required": ["skill_id"]
             }),
         ),
+        "live_docs_lookup" => (
+            "Fetch up-to-date library/crate/package documentation via pure-Rust Context7/docs.rs/npm lookup (cached 24h).",
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" },
+                    "library_hint": { "type": "string" }
+                },
+                "required": ["query"]
+            }),
+        ),
+        "sec_audit_scan" => (
+            "Run pure-Rust OWASP/CWE static security scan across the workspace (secrets, SQLi, eval/exec, XSS, weak crypto, insecure TLS).",
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "subpath": { "type": "string", "description": "Optional relative file or subfolder to scan" }
+                }
+            }),
+        ),
         _ => return None,
     };
 
@@ -1793,34 +2162,61 @@ fn is_known_tool(name: &str) -> bool {
             | "web_fetch_tier1"
             | "http_inspect"
             | "activate_skill"
+            | "live_docs_lookup"
+            | "sec_audit_scan"
     )
 }
 
-/// Fallback JSON tool-call parser when a local 9B model emits tool JSON in text
-/// instead of native `message.tool_calls`.
+/// Fallback JSON tool-call parser when a local 9B/12B model emits `<tool_call>` tags
+/// or fenced JSON tool calls in text instead of native `message.tool_calls`.
 pub fn extract_fallback_tool_calls(text: &str) -> Vec<OllamaToolCall> {
     let trimmed = text.trim();
     if trimmed.is_empty() || (!trimmed.contains('{') && !trimmed.contains('[')) {
         return Vec::new();
     }
 
-    let Ok(val) = repair_tool_json(trimmed) else {
-        return Vec::new();
-    };
-
-    let items = match val {
-        serde_json::Value::Array(arr) => arr,
-        obj @ serde_json::Value::Object(_) => vec![obj],
-        _ => return Vec::new(),
-    };
+    let mut candidates = extract_tool_call_blocks(trimmed);
+    if candidates.is_empty() {
+        candidates.push(trimmed.to_string());
+    }
 
     let mut calls = Vec::new();
-    for item in items {
-        if let Some(func) = item.get("function") {
-            if let Some(name) = func.get("name").and_then(|v| v.as_str()) {
+    for candidate in candidates {
+        let Ok(val) = repair_tool_json(&candidate) else {
+            continue;
+        };
+
+        let items = match val {
+            serde_json::Value::Array(arr) => arr,
+            obj @ serde_json::Value::Object(_) => vec![obj],
+            _ => continue,
+        };
+
+        for item in items {
+            if let Some(func) = item.get("function") {
+                if let Some(name) = func.get("name").and_then(|v| v.as_str()) {
+                    if is_known_tool(name) {
+                        let args = func
+                            .get("arguments")
+                            .cloned()
+                            .unwrap_or_else(|| serde_json::json!({}));
+                        calls.push(OllamaToolCall {
+                            function: OllamaToolFunction {
+                                name: name.to_string(),
+                                arguments: args,
+                            },
+                        });
+                    }
+                }
+            } else if let Some(name) = item
+                .get("tool")
+                .or_else(|| item.get("name"))
+                .and_then(|v| v.as_str())
+            {
                 if is_known_tool(name) {
-                    let args = func
+                    let args = item
                         .get("arguments")
+                        .or_else(|| item.get("args"))
                         .cloned()
                         .unwrap_or_else(|| serde_json::json!({}));
                     calls.push(OllamaToolCall {
@@ -1830,24 +2226,6 @@ pub fn extract_fallback_tool_calls(text: &str) -> Vec<OllamaToolCall> {
                         },
                     });
                 }
-            }
-        } else if let Some(name) = item
-            .get("tool")
-            .or_else(|| item.get("name"))
-            .and_then(|v| v.as_str())
-        {
-            if is_known_tool(name) {
-                let args = item
-                    .get("arguments")
-                    .or_else(|| item.get("args"))
-                    .cloned()
-                    .unwrap_or_else(|| serde_json::json!({}));
-                calls.push(OllamaToolCall {
-                    function: OllamaToolFunction {
-                        name: name.to_string(),
-                        arguments: args,
-                    },
-                });
             }
         }
     }
@@ -1918,5 +2296,24 @@ mod tests {
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].function.name, "list_dir");
         assert_eq!(calls[0].function.arguments["path"], ".");
+
+        let tagged = "Siap, aku cek dulu.\n<tool_call>\n{\"name\": \"sec_audit_scan\", \"arguments\": {\"subpath\": \"src\"}}\n</tool_call>";
+        let tag_calls = extract_fallback_tool_calls(tagged);
+        assert_eq!(tag_calls.len(), 1);
+        assert_eq!(tag_calls[0].function.name, "sec_audit_scan");
+        assert_eq!(tag_calls[0].function.arguments["subpath"], "src");
+
+        let capped = build_tool_schemas_with_limit(
+            &[
+                "read_range".to_string(),
+                "apply_patch".to_string(),
+                "search_code".to_string(),
+                "activate_skill".to_string(),
+                "list_dir".to_string(),
+                "run_powershell".to_string(),
+            ],
+            4,
+        );
+        assert_eq!(capped.len(), 4);
     }
 }
