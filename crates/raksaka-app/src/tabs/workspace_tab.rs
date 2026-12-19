@@ -4,7 +4,7 @@ use windows::Win32::Graphics::Gdi::{
     DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_PATH_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, HDC,
 };
 
-use crate::app_state::{ActiveTab, AppState, HitAction, HitTarget};
+use crate::app_state::{format_bytes, ActiveTab, AppState, HitAction, HitTarget};
 use crate::theme::{banner_target_rect, colors, ThemeResources};
 use crate::widgets::chat_view::draw_chat_viewport;
 use crate::widgets::status_strip::HEADER_TOTAL_HEIGHT;
@@ -166,10 +166,10 @@ pub fn draw_workspace_tab(
     );
     lx += img_w + 8;
 
-    let think_lbl = if state.thinking_visible_global {
-        "Thinking: Show"
+    let think_lbl = if state.thinking_enabled {
+        "🧠 Thinking: ON"
     } else {
-        "Thinking: Hide"
+        "🧠 Thinking: OFF"
     };
     let think_w = measure_button_width(hdc, theme.font_ui_small, think_lbl, 10);
     draw_button(
@@ -177,10 +177,10 @@ pub fn draw_workspace_tab(
         RECT { left: lx, top: bar_y, right: lx + think_w, bottom: bar_y + bar_h },
         think_lbl,
         theme.brush_card,
-        theme.brush_border,
-        colors::TEXT_SECONDARY,
+        if state.thinking_enabled { theme.brush_blue } else { theme.brush_border },
+        if state.thinking_enabled { colors::ACCENT_BLUE } else { colors::TEXT_SECONDARY },
         theme,
-        HitAction::ToggleThinkingGlobal,
+        HitAction::ToggleThinkingEnabled,
         state.hovered_action.as_ref(),
         chrome_hits,
     );
@@ -221,44 +221,79 @@ pub fn draw_workspace_tab(
     );
     lx += undo_w + 8;
 
+    // Session Manager Popover Trigger & New Session Button
+    let sess_lbl = format!("💬 Sesi ({}) ▾", state.sessions.len());
+    let sess_w = measure_button_width(hdc, theme.font_ui_small, &sess_lbl, 10);
+    draw_button(
+        hdc,
+        RECT { left: lx, top: bar_y, right: lx + sess_w, bottom: bar_y + bar_h },
+        &sess_lbl,
+        theme.brush_card,
+        if state.session_panel_open { theme.brush_blue } else { theme.brush_border },
+        colors::TEXT_PRIMARY,
+        theme,
+        HitAction::ToggleSessionPanel,
+        state.hovered_action.as_ref(),
+        chrome_hits,
+    );
+    lx += sess_w + 6;
+
+    let new_sess_lbl = "+ Sesi Baru";
+    let new_sess_w = measure_button_width(hdc, theme.font_ui_small, new_sess_lbl, 8);
+    draw_button(
+        hdc,
+        RECT { left: lx, top: bar_y, right: lx + new_sess_w, bottom: bar_y + bar_h },
+        new_sess_lbl,
+        theme.brush_card,
+        theme.brush_border,
+        colors::ACCENT_GREEN,
+        theme,
+        HitAction::NewSession,
+        state.hovered_action.as_ref(),
+        chrome_hits,
+    );
+    lx += new_sess_w + 8;
+
     // Clickable Model Selector Pill with Verified Grey/Blue Icon
     let model_lbl = format!("{} ({}) ▾", state.model_name, state.active_provider);
-    let model_w = (measure_button_width(hdc, theme.font_ui_small, &model_lbl, 10) + 22).min(280);
+    let model_w = (measure_button_width(hdc, theme.font_ui_small, &model_lbl, 10) + 22).min(240);
     let model_rect = RECT {
         left: lx,
         top: bar_y,
-        right: lx + model_w,
+        right: (lx + model_w).min(comp_card.right - 130),
         bottom: bar_y + bar_h,
     };
-    draw_card(
-        hdc,
-        &model_rect,
-        theme.brush_card,
-        if state.model_picker_open { theme.brush_blue } else { theme.brush_border },
-    );
-    let badge_w = theme.draw_verified_badge(
-        hdc,
-        model_rect.left + 6,
-        model_rect.top + 5,
-        state.active_is_trained,
-    );
-    draw_text_line_flags(
-        hdc,
-        &RECT {
-            left: model_rect.left + 10 + badge_w,
-            top: model_rect.top,
-            right: model_rect.right - 6,
-            bottom: model_rect.bottom,
-        },
-        &model_lbl,
-        theme.font_ui_small,
-        colors::TEXT_PRIMARY,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
-    );
-    chrome_hits.push(HitTarget {
-        rect: model_rect,
-        action: HitAction::ToggleModelPicker,
-    });
+    if model_rect.right > model_rect.left + 60 {
+        draw_card(
+            hdc,
+            &model_rect,
+            theme.brush_card,
+            if state.model_picker_open { theme.brush_blue } else { theme.brush_border },
+        );
+        let badge_w = theme.draw_verified_badge(
+            hdc,
+            model_rect.left + 6,
+            model_rect.top + 5,
+            state.active_is_trained,
+        );
+        draw_text_line_flags(
+            hdc,
+            &RECT {
+                left: model_rect.left + 10 + badge_w,
+                top: model_rect.top,
+                right: model_rect.right - 6,
+                bottom: model_rect.bottom,
+            },
+            &model_lbl,
+            theme.font_ui_small,
+            colors::TEXT_PRIMARY,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+        );
+        chrome_hits.push(HitTarget {
+            rect: model_rect,
+            action: HitAction::ToggleModelPicker,
+        });
+    }
 
     // Right-aligned context-aware primary controls
     let mut rx = comp_card.right - 12;
@@ -328,7 +363,200 @@ pub fn draw_workspace_tab(
 
     if state.model_picker_open {
         draw_model_picker_popover(hdc, comp_card, state, theme, chrome_hits);
+    } else if state.session_panel_open {
+        draw_session_manager_popover(hdc, comp_card, state, theme, chrome_hits);
     }
+}
+
+fn draw_session_manager_popover(
+    hdc: HDC,
+    comp_card: RECT,
+    state: &AppState,
+    theme: &ThemeResources,
+    chrome_hits: &mut Vec<HitTarget>,
+) {
+    let pop_w = (comp_card.right - comp_card.left).min(640);
+    let rows = state.sessions.len().clamp(1, 7) as i32;
+    let pop_h = 44 + rows * 38 + 42;
+    let pop = RECT {
+        left: comp_card.left + 12,
+        top: (comp_card.top - pop_h - 6).max(HEADER_TOTAL_HEIGHT + 8),
+        right: comp_card.left + 12 + pop_w,
+        bottom: comp_card.top - 6,
+    };
+    draw_card(hdc, &pop, theme.brush_card, theme.brush_blue);
+
+    let new_lbl = "+ Sesi Baru";
+    let new_w = measure_button_width(hdc, theme.font_ui_small, new_lbl, 10);
+    draw_text_line(
+        hdc,
+        &RECT {
+            left: pop.left + 12,
+            top: pop.top + 8,
+            right: pop.right - new_w - 18,
+            bottom: pop.top + 28,
+        },
+        "Riwayat Sesi Chat Lokal (SQLite)",
+        theme.font_ui_bold,
+        colors::TEXT_PRIMARY,
+        false,
+    );
+    draw_button(
+        hdc,
+        RECT {
+            left: pop.right - new_w - 10,
+            top: pop.top + 6,
+            right: pop.right - 10,
+            bottom: pop.top + 30,
+        },
+        new_lbl,
+        theme.brush_bg,
+        theme.brush_green,
+        colors::ACCENT_GREEN,
+        theme,
+        HitAction::NewSession,
+        state.hovered_action.as_ref(),
+        chrome_hits,
+    );
+
+    let mut ry = pop.top + 38;
+    if state.sessions.is_empty() {
+        draw_text_line(
+            hdc,
+            &RECT {
+                left: pop.left + 12,
+                top: ry,
+                right: pop.right - 12,
+                bottom: ry + 28,
+            },
+            "Belum ada sesi tersimpan. Mulai chat untuk membuat sesi otomatis.",
+            theme.font_ui_small,
+            colors::TEXT_SECONDARY,
+            true,
+        );
+    } else {
+        for sess in state.sessions.iter().take(7) {
+            let row = RECT {
+                left: pop.left + 10,
+                top: ry,
+                right: pop.right - 10,
+                bottom: ry + 34,
+            };
+            let is_active = sess.id == state.session_id;
+            draw_card(
+                hdc,
+                &row,
+                theme.brush_bg,
+                if is_active { theme.brush_green } else { theme.brush_border },
+            );
+
+            let del_lbl = "🗑 Hapus";
+            let del_w = measure_button_width(hdc, theme.font_ui_small, del_lbl, 8);
+            let open_lbl = if is_active { "Aktif" } else { "Buka" };
+            let open_w = measure_button_width(hdc, theme.font_ui_small, open_lbl, 8);
+            let size_str = format_bytes(sess.size_bytes);
+
+            let title_short: String = sess.title.chars().take(36).collect();
+            let ws_name = std::path::Path::new(&sess.workspace_path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("workspace");
+            let label = format!(
+                "{}  ·  {}  ·  {} pesan  ·  {}",
+                title_short, ws_name, sess.message_count, size_str
+            );
+            draw_text_line_flags(
+                hdc,
+                &RECT {
+                    left: row.left + 8,
+                    top: row.top,
+                    right: row.right - del_w - open_w - 22,
+                    bottom: row.bottom,
+                },
+                &label,
+                theme.font_ui_small,
+                if is_active { colors::ACCENT_GREEN } else { colors::TEXT_PRIMARY },
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+            );
+
+            if !is_active {
+                draw_button(
+                    hdc,
+                    RECT {
+                        left: row.right - del_w - open_w - 14,
+                        top: row.top + 4,
+                        right: row.right - del_w - 14,
+                        bottom: row.bottom - 4,
+                    },
+                    open_lbl,
+                    theme.brush_card,
+                    theme.brush_border,
+                    colors::ACCENT_BLUE,
+                    theme,
+                    HitAction::LoadSession(sess.id.clone()),
+                    state.hovered_action.as_ref(),
+                    chrome_hits,
+                );
+            }
+
+            draw_button(
+                hdc,
+                RECT {
+                    left: row.right - del_w - 6,
+                    top: row.top + 4,
+                    right: row.right - 6,
+                    bottom: row.bottom - 4,
+                },
+                del_lbl,
+                theme.brush_card,
+                theme.brush_red,
+                colors::ACCENT_RED,
+                theme,
+                HitAction::DeleteSession {
+                    id: sess.id.clone(),
+                    title: title_short,
+                    size_bytes: sess.size_bytes,
+                },
+                state.hovered_action.as_ref(),
+                chrome_hits,
+            );
+
+            ry += 38;
+        }
+    }
+
+    let folder_lbl = "📂 Buka Folder Data";
+    let folder_w = measure_button_width(hdc, theme.font_ui_small, folder_lbl, 10);
+    draw_text_line(
+        hdc,
+        &RECT {
+            left: pop.left + 12,
+            top: pop.bottom - 34,
+            right: pop.right - folder_w - 18,
+            bottom: pop.bottom - 6,
+        },
+        &format!("Total ukuran sesi: {}", format_bytes(state.total_sessions_size_bytes)),
+        theme.font_ui_small,
+        colors::TEXT_SECONDARY,
+        true,
+    );
+    draw_button(
+        hdc,
+        RECT {
+            left: pop.right - folder_w - 10,
+            top: pop.bottom - 34,
+            right: pop.right - 10,
+            bottom: pop.bottom - 6,
+        },
+        folder_lbl,
+        theme.brush_bg,
+        theme.brush_border,
+        colors::INLINE_CODE,
+        theme,
+        HitAction::OpenSessionsFolder,
+        state.hovered_action.as_ref(),
+        chrome_hits,
+    );
 }
 
 fn draw_model_picker_popover(

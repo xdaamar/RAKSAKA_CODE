@@ -41,7 +41,33 @@ pub fn draw_chat_viewport(
 
     let pad_x = 18;
     let content_w = (viewport.right - viewport.left - pad_x * 2).max(200);
-    let mut y = viewport.top + 14 - state.chat_scroll_offset;
+    let viewport_h = (viewport.bottom - viewport.top).max(40);
+
+    // Measure total content height first so auto-scroll and max_scroll are exact.
+    let mut total_content_h = 14;
+    for (idx, bubble) in state.bubbles.iter().enumerate() {
+        let is_active_last = idx + 1 == state.bubbles.len()
+            && bubble.role == BubbleRole::Assistant
+            && !matches!(
+                state.lifecycle,
+                raksaka_core::events::AgentLifecycleState::Idle
+                    | raksaka_core::events::AgentLifecycleState::PausedForBreak
+            );
+        total_content_h += measure_bubble_height(hdc, content_w, state, bubble, is_active_last, theme) + 12;
+    }
+    if let Some(card) = &state.pending_approval {
+        let diff_h = measure_text_wrapped(hdc, content_w - 24, &card.command_or_diff, theme.font_code);
+        total_content_h += 92 + diff_h + 12;
+    }
+    let max_scroll = (total_content_h - viewport_h).max(0);
+    state.chat_max_scroll.set(max_scroll);
+    let scroll = if state.chat_auto_scroll {
+        max_scroll
+    } else {
+        state.chat_scroll_offset.clamp(0, max_scroll)
+    };
+
+    let mut y = viewport.top + 14 - scroll;
 
     let total_bubbles = state.bubbles.len();
     for (idx, bubble) in state.bubbles.iter().enumerate() {
@@ -337,6 +363,62 @@ fn draw_empty_home_state(
     }
 }
 
+fn measure_bubble_height(
+    hdc: HDC,
+    w: i32,
+    state: &AppState,
+    bubble: &ChatBubble,
+    is_active_last: bool,
+    theme: &ThemeResources,
+) -> i32 {
+    let inner_pad = 14;
+    let text_w = (w - inner_pad * 2).max(120);
+    let show_think_pill = bubble.think.has_thinking()
+        || (is_active_last
+            && state.lifecycle == raksaka_core::events::AgentLifecycleState::StreamingThinking);
+
+    let mut total_h = 38;
+    if show_think_pill {
+        total_h += 30;
+        if bubble.think_vis.is_visible() && bubble.think.has_thinking() {
+            total_h += measure_text_wrapped(
+                hdc,
+                text_w - 18,
+                bubble.think.thinking_text(),
+                theme.font_ui_small,
+            ) + 18;
+        }
+    }
+    if bubble.image_attachment.is_some() {
+        total_h += 24;
+    }
+    for block in &bubble.blocks {
+        total_h += match block {
+            BubbleBlock::PlainText(s) => {
+                let txt = s.trim_end();
+                if txt.is_empty() {
+                    0
+                } else {
+                    measure_text_wrapped(hdc, text_w, txt, theme.font_ui) + 8
+                }
+            }
+            BubbleBlock::Heading(h) => {
+                measure_text_wrapped(hdc, text_w, h, theme.font_ui_bold) + 10
+            }
+            BubbleBlock::Bullet(b) => measure_text_wrapped(hdc, text_w, b, theme.font_ui) + 6,
+            BubbleBlock::CodeBox { raw_code, .. } => {
+                let code_h = measure_text_wrapped(hdc, text_w - 16, raw_code, theme.font_code);
+                30 + code_h + 18
+            }
+            BubbleBlock::ToolPill { .. } => 26,
+        };
+    }
+    if is_active_last {
+        total_h += 24;
+    }
+    total_h + 16
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_bubble(
     hdc: HDC,
@@ -356,41 +438,7 @@ fn draw_bubble(
         || (is_active_last
             && state.lifecycle == raksaka_core::events::AgentLifecycleState::StreamingThinking);
 
-    let mut total_h = 38;
-    if show_think_pill {
-        total_h += 30;
-        if bubble.think_vis.is_visible() && bubble.think.has_thinking() {
-            total_h += measure_text_wrapped(
-                hdc,
-                text_w - 16,
-                bubble.think.thinking_text(),
-                theme.font_ui_small,
-            ) + 16;
-        }
-    }
-    if bubble.image_attachment.is_some() {
-        total_h += 24;
-    }
-    for block in &bubble.blocks {
-        total_h += match block {
-            BubbleBlock::PlainText(s) => {
-                measure_text_wrapped(hdc, text_w, s.trim_end(), theme.font_ui) + 6
-            }
-            BubbleBlock::Heading(h) => {
-                measure_text_wrapped(hdc, text_w, h, theme.font_ui_bold) + 8
-            }
-            BubbleBlock::Bullet(b) => measure_text_wrapped(hdc, text_w, b, theme.font_ui) + 4,
-            BubbleBlock::CodeBox { raw_code, .. } => {
-                let code_h = measure_text_wrapped(hdc, text_w - 16, raw_code, theme.font_code);
-                30 + code_h + 14
-            }
-            BubbleBlock::ToolPill { .. } => 26,
-        };
-    }
-    if is_active_last {
-        total_h += 24;
-    }
-    total_h += 14;
+    let total_h = measure_bubble_height(hdc, w, state, bubble, is_active_last, theme);
 
     if y + total_h < viewport.top || y > viewport.bottom {
         return total_h;
@@ -718,6 +766,9 @@ fn draw_bubble(
         let status_msg = match state.lifecycle {
             raksaka_core::events::AgentLifecycleState::RoutingSkills => {
                 format!("{spin} Memilih skill{dots}")
+            }
+            raksaka_core::events::AgentLifecycleState::LoadingModel => {
+                format!("{spin} Memuat model ke RAM (tunggu sebentar){dots}")
             }
             raksaka_core::events::AgentLifecycleState::StreamingThinking => {
                 format!("{spin} Sedang berpikir{dots}")

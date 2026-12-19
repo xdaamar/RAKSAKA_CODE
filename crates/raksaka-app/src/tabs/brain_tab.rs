@@ -1,12 +1,12 @@
 use windows::Win32::Foundation::RECT;
-use windows::Win32::Graphics::Gdi::HDC;
+use windows::Win32::Graphics::Gdi::{DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HDC};
 
 use crate::app_state::{AppState, HitAction, HitTarget};
 use crate::theme::{colors, ThemeResources};
 use crate::widgets::status_strip::HEADER_TOTAL_HEIGHT;
 use crate::widgets::{
     draw_button, draw_card, draw_disabled_button, draw_status_badge, draw_text_line,
-    measure_button_width,
+    draw_text_line_flags, measure_button_width,
 };
 
 pub fn draw_brain_tab(
@@ -29,12 +29,12 @@ pub fn draw_brain_tab(
     };
     draw_card(hdc, &cal_rect, theme.brush_card, theme.brush_border);
 
-    draw_text_line(
+    draw_text_line_flags(
         hdc,
         &RECT {
             left: cal_rect.left + 12,
-            top: cal_rect.top + 8,
-            right: cal_rect.right - 12,
+            top: cal_rect.top + 6,
+            right: cal_rect.right - 14,
             bottom: cal_rect.top + 28,
         },
         &format!(
@@ -43,7 +43,7 @@ pub fn draw_brain_tab(
         ),
         theme.font_ui_bold,
         colors::TEXT_PRIMARY,
-        false,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
     );
 
     let chg_lbl = "Ganti Folder";
@@ -279,7 +279,7 @@ pub fn draw_brain_tab(
             &RECT {
                 left: row_rect.left + 170,
                 top: row_rect.top,
-                right: row_rect.right - toggle_w - cli_w - 24,
+                right: row_rect.right - toggle_w - cli_w - 28,
                 bottom: row_rect.bottom,
             },
             &skill.domain,
@@ -297,9 +297,9 @@ pub fn draw_brain_tab(
         };
 
         let cli_rect = RECT {
-            left: row_rect.right - toggle_w - cli_w - 16,
+            left: row_rect.right - toggle_w - cli_w - 20,
             top: row_rect.top + 4,
-            right: row_rect.right - toggle_w - 16,
+            right: row_rect.right - toggle_w - 20,
             bottom: row_rect.bottom - 4,
         };
         draw_status_badge(hdc, cli_rect, cli_lbl, cli_fg, theme);
@@ -307,9 +307,9 @@ pub fn draw_brain_tab(
         draw_button(
             hdc,
             RECT {
-                left: row_rect.right - toggle_w - 6,
+                left: row_rect.right - toggle_w - 10,
                 top: row_rect.top + 3,
-                right: row_rect.right - 6,
+                right: row_rect.right - 10,
                 bottom: row_rect.bottom - 3,
             },
             toggle_lbl,

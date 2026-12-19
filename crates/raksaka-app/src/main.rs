@@ -18,7 +18,7 @@ use raksaka_core::agent_loop::{AgentConfig, AgentEngine};
 use raksaka_core::events::{
     AgentLifecycleState, EngineEvent, PaceMode, StructuredLogEntry, UiCommand,
 };
-use raksaka_memory::MemoryStore;
+use raksaka_memory::{sessions_root_dir, MemoryStore};
 use tokio::sync::mpsc;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -45,7 +45,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_SHIFT,
 };
 use windows::Win32::UI::Shell::{
-    DragAcceptFiles, DragFinish, DragQueryFileW, FileOpenDialog, IFileOpenDialog,
+    DragAcceptFiles, DragFinish, DragQueryFileW, FileOpenDialog, IFileOpenDialog, ShellExecuteW,
     FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, HDROP, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -62,7 +62,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_VISIBLE, WS_VSCROLL,
 };
 
-use app_state::{ActiveTab, AppState, ChatBubble, HitAction};
+use app_state::{format_bytes, ActiveTab, AppState, ChatBubble, HitAction, MAX_CHAT_BUBBLES};
 use tabs::brain_tab::draw_brain_tab;
 use tabs::monitor_tab::draw_monitor_tab;
 use tabs::training_tab::draw_training_tab;
@@ -566,8 +566,15 @@ unsafe extern "system" fn main_wnd_proc(
                     && !ctx.state.onboarding_required
                     && !ctx.state.bubbles.is_empty()
                 {
-                    ctx.state.chat_scroll_offset =
-                        (ctx.state.chat_scroll_offset - delta / 3).max(0);
+                    let max_s = ctx.state.chat_max_scroll.get();
+                    let cur = if ctx.state.chat_auto_scroll {
+                        max_s
+                    } else {
+                        ctx.state.chat_scroll_offset
+                    };
+                    let next = (cur - delta / 3).clamp(0, max_s);
+                    ctx.state.chat_scroll_offset = next;
+                    ctx.state.chat_auto_scroll = next >= max_s;
                 }
             }
             let _ = InvalidateRect(hwnd, None, false);
@@ -927,6 +934,15 @@ fn handle_hit_action(hwnd: HWND, ctx_rc: &SharedCtx, action: HitAction) {
                 let _ = InvalidateRect(hwnd, None, false);
             }
         }
+        HitAction::ToggleThinkingEnabled => {
+            let mut ctx = ctx_rc.borrow_mut();
+            ctx.state.thinking_enabled = !ctx.state.thinking_enabled;
+            let v = ctx.state.thinking_enabled;
+            let _ = ctx.cmd_tx.send(UiCommand::SetThinkingEnabled(v));
+            unsafe {
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+        }
         HitAction::ToggleThinkingMessage(id) => {
             ctx_rc.borrow_mut().state.toggle_message_thinking(id);
             unsafe {
@@ -1089,8 +1105,76 @@ fn handle_hit_action(hwnd: HWND, ctx_rc: &SharedCtx, action: HitAction) {
         HitAction::ToggleModelPicker => {
             let mut ctx = ctx_rc.borrow_mut();
             ctx.state.model_picker_open = !ctx.state.model_picker_open;
+            if ctx.state.model_picker_open {
+                ctx.state.session_panel_open = false;
+            }
             unsafe {
                 let _ = InvalidateRect(hwnd, None, false);
+            }
+        }
+        HitAction::ToggleSessionPanel => {
+            let mut ctx = ctx_rc.borrow_mut();
+            ctx.state.session_panel_open = !ctx.state.session_panel_open;
+            if ctx.state.session_panel_open {
+                ctx.state.model_picker_open = false;
+                let _ = ctx.cmd_tx.send(UiCommand::RefreshSessions);
+            }
+            unsafe {
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+        }
+        HitAction::NewSession => {
+            let mut ctx = ctx_rc.borrow_mut();
+            ctx.state.session_panel_open = false;
+            ctx.state.bubbles.clear();
+            ctx.state.pending_approval = None;
+            ctx.state.chat_scroll_offset = 0;
+            let _ = ctx.cmd_tx.send(UiCommand::NewSession);
+            unsafe {
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+        }
+        HitAction::LoadSession(session_id) => {
+            let mut ctx = ctx_rc.borrow_mut();
+            ctx.state.session_panel_open = false;
+            let _ = ctx.cmd_tx.send(UiCommand::LoadSession { session_id });
+            unsafe {
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+        }
+        HitAction::DeleteSession { id, title, size_bytes } => {
+            let prompt = format!(
+                "Hapus permanen sesi '{title}' ({})?\nRiwayat pesan dan checkpoint sesi ini akan dihapus dari SQLite dan disk.",
+                format_bytes(size_bytes)
+            );
+            let w_prompt = wide(&prompt);
+            let w_title = wide("Konfirmasi Hapus Sesi Chat");
+            let ans = unsafe {
+                MessageBoxW(
+                    hwnd,
+                    PCWSTR(w_prompt.as_ptr()),
+                    PCWSTR(w_title.as_ptr()),
+                    MB_YESNO | MB_ICONWARNING,
+                )
+            };
+            if ans == IDYES {
+                let ctx = ctx_rc.borrow();
+                let _ = ctx.cmd_tx.send(UiCommand::DeleteSession { session_id: id });
+            }
+        }
+        HitAction::OpenSessionsFolder => {
+            let dir = sessions_root_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            let w_dir = wide(&dir.to_string_lossy());
+            unsafe {
+                let _ = ShellExecuteW(
+                    hwnd,
+                    w!("open"),
+                    PCWSTR(w_dir.as_ptr()),
+                    None,
+                    None,
+                    SW_SHOW,
+                );
             }
         }
         HitAction::RefreshModels => {
@@ -1322,20 +1406,13 @@ fn drain_engine_events(ctx_rc: &SharedCtx) -> Option<(bool, bool)> {
                 active_providers,
             } => {
                 ctx.state.models_scanning = false;
-                ctx.state.model_vision_supported = models
-                    .iter()
-                    .find(|m| m.id == ctx.state.base_model || m.calibrated_model_name == active_model)
-                    .and_then(|m| m.supports_vision)
-                    .unwrap_or(true);
-                ctx.state.discovered_models = models;
-                ctx.state.model_name = active_model;
-                ctx.state.active_provider = active_provider;
-                ctx.state.active_is_trained = active_is_trained;
-                ctx.state.active_providers = active_providers;
-                ctx.state.needs_calibration = !active_is_trained;
-                if ctx.state.training_target_idx >= ctx.state.discovered_models.len() {
-                    ctx.state.training_target_idx = 0;
-                }
+                ctx.state.apply_models_discovered(
+                    models,
+                    active_model,
+                    active_provider,
+                    active_is_trained,
+                    active_providers,
+                );
             }
             EngineEvent::TrainingProgress {
                 base_model,
@@ -1378,6 +1455,32 @@ fn drain_engine_events(ctx_rc: &SharedCtx) -> Option<(bool, bool)> {
                 ctx.state.hardware.ram_avail_mb = ram_avail_mb;
                 ctx.state.hardware.ram_usable_mb = ram_usable_mb;
                 ctx.state.process_advisor_recommendation = recommendation;
+            }
+            EngineEvent::ThinkingEnabledChanged(enabled) => {
+                ctx.state.thinking_enabled = enabled;
+            }
+            EngineEvent::SessionsUpdated {
+                sessions,
+                active_session_id,
+                total_size_bytes,
+            } => {
+                ctx.state.sessions = sessions;
+                ctx.state.session_id = active_session_id;
+                ctx.state.total_sessions_size_bytes = total_size_bytes;
+            }
+            EngineEvent::SessionLoaded { session_id, messages } => {
+                ctx.state.session_id = session_id;
+                ctx.state.bubbles.clear();
+                ctx.state.pending_approval = None;
+                ctx.state.chat_scroll_offset = 0;
+                let global_vis = ctx.state.thinking_visible_global;
+                let skip = messages.len().saturating_sub(MAX_CHAT_BUBBLES);
+                for msg in messages.into_iter().skip(skip) {
+                    let id = ctx.state.next_bubble_id;
+                    ctx.state.next_bubble_id += 1;
+                    let bubble = ChatBubble::from_loaded_message(id, &msg, global_vis);
+                    ctx.state.push_bubble(bubble);
+                }
             }
         }
     }

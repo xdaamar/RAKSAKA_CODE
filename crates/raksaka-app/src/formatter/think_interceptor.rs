@@ -298,4 +298,18 @@ mod tests {
         vis_default_false.toggle_message();
         assert!(!vis_default_false.is_visible());
     }
+
+    #[test]
+    fn test_emoji_and_zwj_unicode_never_panics() {
+        let mut interceptor = ThinkStreamInterceptor::new();
+        let stream = "SKILL YANG DIPAKAI: Direct\n\n<think>🧠 Menganalisis 😎🔥🚀👨‍💻🇮🇩</think>Halo ✅⚡📌!";
+        let mut answer = String::new();
+        for ch in stream.chars() {
+            let mut buf = [0u8; 4];
+            answer.push_str(&interceptor.feed_content(ch.encode_utf8(&mut buf)));
+        }
+        answer.push_str(&interceptor.finish());
+        assert_eq!(answer, "SKILL YANG DIPAKAI: Direct\n\nHalo ✅⚡📌!");
+        assert_eq!(interceptor.thinking_text(), "🧠 Menganalisis 😎🔥🚀👨‍💻🇮🇩");
+    }
 }

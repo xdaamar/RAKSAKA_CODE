@@ -114,8 +114,21 @@ pub fn draw_header(
         (None, _) => String::new(),
     };
     let vision_str = if state.model_vision_supported { "V✓" } else { "V✗" };
+    let live_prefix = if state.lifecycle == raksaka_core::events::AgentLifecycleState::LoadingModel {
+        format!("{} Memuat model{} · ", state.spinner_char(), state.dots())
+    } else if state.hardware.is_llm_busy {
+        let delta_mb = state.hardware.ram_used_mb.saturating_sub(state.hardware.baseline_ram_mb);
+        format!(
+            "{} LIVE (+{}MB · {:.1}t/s) · ",
+            state.spinner_char(),
+            delta_mb,
+            state.hardware.tokens_per_sec
+        )
+    } else {
+        String::new()
+    };
     let status_text = format!(
-        "{health_label} · {ram_used_gb:.1}/{ram_usable_gb:.1}GB{temp_part} · {:.1}MB ({vision_str})",
+        "{live_prefix}{health_label} · {ram_used_gb:.1}/{ram_usable_gb:.1}GB{temp_part} · {:.1}MB ({vision_str})",
         state.hardware.raksaka_rss_kb as f64 / 1024.0,
     );
 

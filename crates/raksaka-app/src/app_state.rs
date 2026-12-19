@@ -2,9 +2,10 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 
 use raksaka_core::events::{
-    AgentLifecycleState, FormattedDelta, HardwareSnapshot, HealthAlertPayload, HealthLevel,
-    HeavyProcessEntry, ModelRosterEntry, PaceMode, SkillAuditResult, SkillRuntimeStatus,
-    StructuredLogEntry, TempSource, ToolApprovalCard,
+    AgentLifecycleState, AuditStatus, FormattedDelta, HardwareSnapshot, HealthAlertPayload,
+    HealthLevel, HeavyProcessEntry, LoadedSessionMessage, ModelRosterEntry, PaceMode,
+    SessionRosterEntry, SkillAuditResult, SkillRuntimeStatus, StructuredLogEntry, TempSource,
+    ToolApprovalCard,
 };
 use windows::Win32::Foundation::RECT;
 
@@ -100,6 +101,62 @@ impl ChatBubble {
             image_attachment: None,
             formatter: MdToPlainStreamFormatter::new(),
         }
+    }
+
+    pub fn from_loaded_message(
+        id: u64,
+        msg: &LoadedSessionMessage,
+        global_think_visible: bool,
+    ) -> Self {
+        let role = match msg.role.as_str() {
+            "user" => BubbleRole::User,
+            "assistant" => BubbleRole::Assistant,
+            _ => BubbleRole::SystemNotice,
+        };
+        let mut bubble = Self {
+            id,
+            role,
+            think: ThinkStreamInterceptor::new(),
+            think_vis: ThinkVisibility::new(global_think_visible),
+            blocks: Vec::new(),
+            audit_result: None,
+            image_attachment: None,
+            formatter: MdToPlainStreamFormatter::new(),
+        };
+        if !msg.thinking_content.is_empty() {
+            bubble.think.feed_thinking(
+                &msg.thinking_content,
+                Some(msg.thinking_duration_ms),
+                Some(msg.thinking_tokens),
+            );
+        }
+        if role == BubbleRole::Assistant {
+            bubble.apply_formatted_delta(FormattedDelta::PlainText(msg.raw_content.clone()));
+            bubble.finish_stream();
+        } else {
+            bubble.blocks.push(BubbleBlock::PlainText(msg.raw_content.clone()));
+        }
+        let status = match msg.audit_status.as_str() {
+            "verified" => Some(AuditStatus::Verified),
+            "mismatch" => Some(AuditStatus::Mismatch),
+            "missing_header" => Some(AuditStatus::MissingHeader),
+            _ => None,
+        };
+        if let Some(st) = status {
+            let split_csv = |s: &str| -> Vec<String> {
+                s.split(',')
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            };
+            bubble.audit_result = Some(SkillAuditResult {
+                reported_by_llm: split_csv(&msg.reported_skills),
+                actual_by_engine: split_csv(&msg.actual_skills),
+                status: st,
+            });
+        }
+        bubble
     }
 
     pub fn new_notice(id: u64, text: String) -> Self {
@@ -199,6 +256,7 @@ pub enum HitAction {
     ClearLogs,
     QuickPrompt(&'static str),
     ToggleThinkingGlobal,
+    ToggleThinkingEnabled,
     ToggleThinkingMessage(u64),
     TogglePaceMode,
     PauseBreak,
@@ -223,6 +281,11 @@ pub enum HitAction {
     RefreshProcesses,
     CloseProcessSafe(u32),
     ForceKillProcess { pid: u32, name: String },
+    ToggleSessionPanel,
+    NewSession,
+    LoadSession(String),
+    DeleteSession { id: String, title: String, size_bytes: u64 },
+    OpenSessionsFolder,
 }
 
 #[derive(Debug, Clone)]
@@ -252,11 +315,14 @@ pub struct AppState {
     pub lifecycle: AgentLifecycleState,
     pub pace_mode: PaceMode,
     pub thinking_visible_global: bool,
+    pub thinking_enabled: bool,
     pub anim_frame: u8,
 
     pub bubbles: VecDeque<ChatBubble>,
     pub next_bubble_id: u64,
     pub chat_scroll_offset: i32,
+    pub chat_max_scroll: std::cell::Cell<i32>,
+    pub chat_auto_scroll: bool,
     pub pending_approval: Option<ToolApprovalCard>,
     pub pending_image: Option<PathBuf>,
     pub toast_message: Option<String>,
@@ -285,6 +351,10 @@ pub struct AppState {
     pub heavy_processes: Vec<HeavyProcessEntry>,
     pub process_advisor_recommendation: String,
 
+    pub sessions: Vec<SessionRosterEntry>,
+    pub total_sessions_size_bytes: u64,
+    pub session_panel_open: bool,
+
     /// Layered hit targets: chat_hits (lower priority) vs chrome_hits (header/toolbar/composer).
     pub chat_hit_targets: Vec<HitTarget>,
     pub chrome_hit_targets: Vec<HitTarget>,
@@ -307,6 +377,8 @@ impl AppState {
             tokens_per_sec: 0.0,
             ctx_used: 0,
             ctx_limit: 8192,
+            is_llm_busy: false,
+            baseline_ram_mb: 0,
         };
 
         Self {
@@ -330,11 +402,14 @@ impl AppState {
             lifecycle: AgentLifecycleState::Idle,
             pace_mode: PaceMode::Fast,
             thinking_visible_global: false,
+            thinking_enabled: false,
             anim_frame: 0,
 
             bubbles: VecDeque::with_capacity(MAX_CHAT_BUBBLES),
             next_bubble_id: 1,
             chat_scroll_offset: 0,
+            chat_max_scroll: std::cell::Cell::new(0),
+            chat_auto_scroll: true,
             pending_approval: None,
             pending_image: None,
             toast_message: None,
@@ -363,6 +438,10 @@ impl AppState {
             heavy_processes: Vec::new(),
             process_advisor_recommendation: "Klik [Scan Proses] untuk memeriksa aplikasi pemakan RAM.".to_string(),
 
+            sessions: Vec::new(),
+            total_sessions_size_bytes: 0,
+            session_panel_open: false,
+
             chat_hit_targets: Vec::new(),
             chrome_hit_targets: Vec::new(),
             hovered_action: None,
@@ -374,7 +453,7 @@ impl AppState {
             self.bubbles.pop_front();
         }
         self.bubbles.push_back(bubble);
-        self.chat_scroll_offset = 0;
+        self.chat_auto_scroll = true;
     }
 
     pub fn push_log(&mut self, entry: StructuredLogEntry) {
@@ -471,6 +550,35 @@ impl AppState {
         }
     }
 
+    pub fn apply_models_discovered(
+        &mut self,
+        models: Vec<ModelRosterEntry>,
+        active_model: String,
+        active_provider: String,
+        active_is_trained: bool,
+        active_providers: Vec<String>,
+    ) {
+        self.base_model = active_model.clone();
+        let matched = models
+            .iter()
+            .find(|m| m.id == active_model && m.provider == active_provider);
+        self.model_vision_supported = matched
+            .and_then(|m| m.supports_vision)
+            .unwrap_or(true);
+        self.model_name = matched
+            .filter(|m| !m.calibrated_model_name.is_empty())
+            .map(|m| m.calibrated_model_name.clone())
+            .unwrap_or(active_model);
+        self.discovered_models = models;
+        self.active_provider = active_provider;
+        self.active_is_trained = active_is_trained;
+        self.active_providers = active_providers;
+        self.needs_calibration = !active_is_trained;
+        if self.training_target_idx >= self.discovered_models.len() {
+            self.training_target_idx = 0;
+        }
+    }
+
     pub fn hit_test(&self, x: i32, y: i32) -> Option<HitAction> {
         let contains = |r: &RECT| x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
         // Chrome (header, toolbar, composer, onboarding, home banner) ALWAYS has higher priority
@@ -482,6 +590,18 @@ impl AppState {
             .rev()
             .find(|t| contains(&t.rect))
             .map(|t| t.action.clone())
+    }
+}
+
+pub fn format_bytes(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else if bytes < 1024 * 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{:.2} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
     }
 }
 
@@ -546,5 +666,30 @@ mod tests {
             action: HitAction::PauseBreak,
         });
         assert!(matches!(state.hit_test(50, 20), Some(HitAction::PauseBreak)));
+    }
+
+    #[test]
+    fn test_models_discovered_syncs_base_and_calibrated_model_name() {
+        let mut state = AppState::new(PathBuf::from("."));
+        state.apply_models_discovered(
+            vec![ModelRosterEntry {
+                id: "huihui_ai/gemma-4-abliterated:12b".to_string(),
+                provider: "ollama".to_string(),
+                endpoint: "http://localhost:11434".to_string(),
+                size_gb: Some(7.0),
+                ram_fit: "Optimal".to_string(),
+                supports_vision: Some(true),
+                is_trained: false,
+                is_stale: false,
+                calibrated_model_name: "raksaka-gemma-4-abliterated:12b".to_string(),
+            }],
+            "huihui_ai/gemma-4-abliterated:12b".to_string(),
+            "ollama".to_string(),
+            false,
+            vec!["ollama".to_string()],
+        );
+        assert_eq!(state.base_model, "huihui_ai/gemma-4-abliterated:12b");
+        assert_eq!(state.model_name, "raksaka-gemma-4-abliterated:12b");
+        assert!(state.needs_calibration);
     }
 }

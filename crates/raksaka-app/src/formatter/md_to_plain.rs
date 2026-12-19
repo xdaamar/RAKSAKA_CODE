@@ -387,4 +387,20 @@ mod tests {
             [FormattedDelta::PlainText(s)] if s == "halo dunia\n"
         ));
     }
+
+    #[test]
+    fn test_emoji_and_zwj_unicode_never_panics() {
+        let mut fmt = MdToPlainStreamFormatter::new();
+        let md = "### 🚀 Ringkasan 😎🔥\n\n- ✅ **Status**: 👨‍💻 siap di 🇮🇩!\n- 🧠 `kode_uji`: [Link 📌](https://example.com/🚀)\n\n```rust\nlet icon = \"⚡🧠\";\n```\n";
+        let mut out = Vec::new();
+        // Feed char-by-char to stress 64-byte lookahead with 4-byte UTF-8 emojis
+        for ch in md.chars() {
+            let mut buf = [0u8; 4];
+            let s = ch.encode_utf8(&mut buf);
+            out.extend(fmt.push_chunk(s));
+        }
+        out.extend(fmt.finish());
+        assert!(out.iter().any(|d| matches!(d, FormattedDelta::Heading(h) if h.contains("🚀"))));
+        assert!(out.iter().any(|d| matches!(d, FormattedDelta::CodeBlockEnd { full_raw_code } if full_raw_code.contains("⚡🧠"))));
+    }
 }

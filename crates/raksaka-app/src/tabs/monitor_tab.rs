@@ -23,35 +23,52 @@ pub fn draw_monitor_tab(
     let mut y = HEADER_TOTAL_HEIGHT + 10;
 
     // 1. Hardware Guardian Notification Banner
-    let banner_h = 44;
+    let banner_h = 48;
     let banner_rect = RECT {
         left: pad,
         top: y,
         right: width - pad,
         bottom: y + banner_h,
     };
-    let (guard_border, guard_title, guard_desc) = match state.hardware.health_level {
-        HealthLevel::Normal => (
-            theme.brush_green,
-            "● HARDWARE GUARDIAN: NORMAL",
-            "Suhu & RAM dalam batas aman. Sistem siap beban coding lokal.".to_string(),
-        ),
-        HealthLevel::Advisory => (
-            theme.brush_yellow,
-            "● HARDWARE GUARDIAN: ADVISORY",
-            state.health_alert.as_ref().map_or_else(
-                || "Beban thermal/RAM meningkat. Pertimbangkan jeda singkat.".to_string(),
-                |a| a.message.clone(),
+    let (guard_border, guard_title, guard_desc) = if state.hardware.is_llm_busy {
+        let delta_mb = state.hardware.ram_used_mb.saturating_sub(state.hardware.baseline_ram_mb);
+        let delta_str = if delta_mb >= 1024 {
+            format!("+{:.2} GB", delta_mb as f64 / 1024.0)
+        } else {
+            format!("+{delta_mb} MB")
+        };
+        (
+            theme.brush_blue,
+            format!("{} LIVE — LLM Sedang Bekerja", state.spinner_char()),
+            format!(
+                "Inferensi aktif · Delta RAM: {delta_str} dari baseline · Speed: {:.1} t/s · Ctx: {}/{}",
+                state.hardware.tokens_per_sec, state.hardware.ctx_used, state.hardware.ctx_limit
             ),
-        ),
-        HealthLevel::BreakRecommended => (
-            theme.brush_red,
-            "● HARDWARE GUARDIAN: BREAK RECOMMENDED",
-            state.health_alert.as_ref().map_or_else(
-                || "Thermal/RAM kritis! Klik [Pause & Break] atau [Unload Model].".to_string(),
-                |a| a.message.clone(),
+        )
+    } else {
+        match state.hardware.health_level {
+            HealthLevel::Normal => (
+                theme.brush_green,
+                "● HARDWARE GUARDIAN: NORMAL".to_string(),
+                "Suhu & RAM dalam batas aman. Sistem siap beban coding lokal.".to_string(),
             ),
-        ),
+            HealthLevel::Advisory => (
+                theme.brush_yellow,
+                "● HARDWARE GUARDIAN: ADVISORY".to_string(),
+                state.health_alert.as_ref().map_or_else(
+                    || "Beban thermal/RAM meningkat. Pertimbangkan jeda singkat.".to_string(),
+                    |a| a.message.clone(),
+                ),
+            ),
+            HealthLevel::BreakRecommended => (
+                theme.brush_red,
+                "● HARDWARE GUARDIAN: BREAK RECOMMENDED".to_string(),
+                state.health_alert.as_ref().map_or_else(
+                    || "Thermal/RAM kritis! Klik [Pause & Break] atau [Unload Model].".to_string(),
+                    |a| a.message.clone(),
+                ),
+            ),
+        }
     };
     draw_card(hdc, &banner_rect, theme.brush_card, guard_border);
 
@@ -61,26 +78,31 @@ pub fn draw_monitor_tab(
     let unload_w = measure_button_width(hdc, theme.font_ui_small, unload_lbl, 10);
 
     let text_right = banner_rect.right - pause_w - unload_w - 30;
+    let title_color = if state.hardware.is_llm_busy {
+        colors::ACCENT_BLUE
+    } else {
+        color_for_health(state.hardware.health_level)
+    };
     draw_text_line(
         hdc,
         &RECT {
             left: banner_rect.left + 12,
-            top: banner_rect.top + 4,
+            top: banner_rect.top + 3,
             right: text_right,
-            bottom: banner_rect.top + 22,
+            bottom: banner_rect.top + 25,
         },
-        guard_title,
+        &guard_title,
         theme.font_ui_bold,
-        color_for_health(state.hardware.health_level),
+        title_color,
         false,
     );
     draw_text_line(
         hdc,
         &RECT {
             left: banner_rect.left + 12,
-            top: banner_rect.top + 22,
+            top: banner_rect.top + 25,
             right: text_right,
-            bottom: banner_rect.bottom - 4,
+            bottom: banner_rect.bottom - 3,
         },
         &guard_desc,
         theme.font_ui_small,
@@ -346,7 +368,7 @@ pub fn draw_monitor_tab(
     }
 
     let mut ly = log_rect.top + 36;
-    let row_h = 18;
+    let row_h = 22;
     for entry in state.logs.iter().rev().filter(|e| state.log_filter.matches(e)) {
         if ly + row_h > log_rect.bottom - 6 {
             break;
