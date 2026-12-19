@@ -1,4 +1,4 @@
-use crate::budgeter::{ContextBudgeter, PromptMessage, PromptRole};
+use crate::budgeter::{compact_old_tool_outputs, ContextBudgeter, PromptMessage, PromptRole};
 use crate::events::{
     AgentLifecycleState, AuditStatus, EngineEvent, FormattedDelta, HardwareSnapshot,
     HealthAlertPayload, HealthLevel, HeavyProcessEntry, LoadedSessionMessage, ModelRosterEntry,
@@ -8,15 +8,15 @@ use crate::events::{
 use crate::lifecycle::{IdempotencyGuard, LifecycleMachine, LoopBreaker};
 use crate::skill_audit::SkillAuditVerifier;
 use raksaka_guard::{
-    close_process_gracefully, force_terminate_process, reap_agent_browser,
+    close_process_gracefully, force_terminate_process, physical_core_count, reap_agent_browser,
     scan_heavy_user_processes, HealthLevel as GuardHealthLevel, HysteresisEngine, HysteresisInput,
     TempSource as GuardTempSource, ThermalSensor, WinTelemetrySampler,
 };
 use raksaka_llm::{
-    build_model_profile, chat_stream_openai_compat, discover_local_models, estimate_ram_fit,
-    extract_tool_call_blocks, prepare_image_from_path, repair_tool_json, ChatMessage, ChatOptions,
-    ChatRequest, DiscoveryReport, LocalProvider, OllamaClient, OllamaToolCall, OllamaToolFunction,
-    RamFitLevel, VisionCapabilityCache,
+    build_model_profile_with_cores, chat_stream_openai_compat, discover_local_models,
+    estimate_ram_fit, extract_tool_call_blocks, prepare_image_from_path, repair_tool_json,
+    ChatMessage, ChatOptions, ChatRequest, DiscoveryReport, LocalProvider, OllamaClient,
+    OllamaToolCall, OllamaToolFunction, RamFitLevel, VisionCapabilityCache,
 };
 use raksaka_memory::{
     now_unix_secs, CalibratedModelRecord, ExecutedToolRecord as DbExecutedToolRecord, MemoryStore,
@@ -25,16 +25,20 @@ use raksaka_memory::{
 use raksaka_skills::{
     calibrate_brain, calibrated_model_slug, compute_rules_sha256, load_builtin_core_prompt,
     load_embedded_default_skills, load_skills_from_dir, probe_all_clis, probe_skills_availability,
-    repair_missing_clis, run_training_pipeline, CalibrationConfig, SkillManifest, SkillRouter,
-    DEFAULT_BAKED_MODEL, DEFAULT_BASE_MODEL,
+    repair_missing_clis, run_training_pipeline, CalibrationConfig, ProCalibrationProfile,
+    SkillManifest, SkillRouter, DEFAULT_BAKED_MODEL, DEFAULT_BASE_MODEL,
 };
 use raksaka_tools::code_reader::{format_outline, list_dir, outline_file, read_range};
+use raksaka_tools::dep_audit::run_dependency_audit;
 use raksaka_tools::fs_atomic::{apply_patch_atomic, undo_last_turn_db, MemoryUndoAdapter};
 use raksaka_tools::live_docs::fetch_live_docs;
+use raksaka_tools::mem_graph::query_memory_graph;
+use raksaka_tools::perf_check::run_perf_check;
 use raksaka_tools::safety_gate::{RiskClassifier, RiskLevel, ToolRiskInput};
 use raksaka_tools::search::{search_code, SearchOptions};
 use raksaka_tools::sec_scanner::scan_workspace_security;
 use raksaka_tools::shell_exec::run_guarded_command;
+use raksaka_tools::test_runner::run_project_tests;
 use raksaka_tools::web_tier1::WebTier1Client;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -968,11 +972,32 @@ impl AgentEngine {
                         success: true,
                     })
                     .await;
+                let size_bytes = self
+                    .last_discovery
+                    .models
+                    .iter()
+                    .find(|m| m.id == base_model && m.provider == self.active_provider)
+                    .and_then(|m| m.size_bytes);
+                let pro = ProCalibrationProfile::from_model(
+                    &base_model,
+                    size_bytes,
+                    self.usable_ram_mb,
+                    physical_core_count(),
+                );
                 let mut cfg = CalibrationConfig::from_rules_file(&self.config.rules_path)
                     .unwrap_or_default();
                 cfg.base_model = base_model;
                 cfg.target_model = target_model;
                 cfg.user_name = self.user_name.clone();
+                cfg.num_ctx = pro.num_ctx;
+                cfg.num_predict = pro.num_predict;
+                cfg.min_p = pro.min_p;
+                cfg.top_p = pro.top_p;
+                cfg.top_k = pro.top_k;
+                cfg.num_thread = pro.num_thread;
+                cfg.num_batch = pro.num_batch;
+                cfg.temperature = pro.temperature;
+                cfg.repeat_penalty = pro.repeat_penalty;
                 match Box::pin(calibrate_brain(&self.llm, &cfg, CancellationToken::new())).await {
                     Ok(report) => {
                         let _ = self
@@ -1028,10 +1053,31 @@ impl AgentEngine {
             base_model.clone()
         };
 
+        let size_bytes = self
+            .last_discovery
+            .models
+            .iter()
+            .find(|m| m.id == base_model && m.provider == prov)
+            .and_then(|m| m.size_bytes);
+        let pro = ProCalibrationProfile::from_model(
+            &base_model,
+            size_bytes,
+            self.usable_ram_mb,
+            physical_core_count(),
+        );
         let mut cfg = CalibrationConfig::from_rules_file(&self.config.rules_path).unwrap_or_default();
         cfg.base_model = base_model.clone();
         cfg.target_model = target_model.clone();
         cfg.user_name = self.user_name.clone();
+        cfg.num_ctx = pro.num_ctx;
+        cfg.num_predict = pro.num_predict;
+        cfg.min_p = pro.min_p;
+        cfg.top_p = pro.top_p;
+        cfg.top_k = pro.top_k;
+        cfg.num_thread = pro.num_thread;
+        cfg.num_batch = pro.num_batch;
+        cfg.temperature = pro.temperature;
+        cfg.repeat_penalty = pro.repeat_penalty;
 
         let cancel = CancellationToken::new();
         let cancel_clone = cancel.clone();
@@ -1296,7 +1342,15 @@ impl AgentEngine {
             }
         }
 
-        // 2. Skill Routing (< 2 ms)
+        // 2. Skill Routing (< 2 ms) — Block 1/3
+        let _ = self
+            .event_tx
+            .send(EngineEvent::ProcessingStage {
+                block: 1,
+                total_blocks: 3,
+                label: "Block 1/3: Micro-Plan & Routing".to_string(),
+            })
+            .await;
         self.set_lifecycle(AgentLifecycleState::RoutingSkills).await;
         let mut effective_avail = self.availability.clone();
         for disabled in &self.disabled_skills {
@@ -1314,10 +1368,11 @@ impl AgentEngine {
             .iter()
             .find(|m| m.id == self.config.base_model && m.provider == self.active_provider)
             .and_then(|m| m.size_bytes);
-        let model_profile = build_model_profile(
+        let model_profile = build_model_profile_with_cores(
             &self.config.base_model,
             active_size_bytes,
             self.usable_ram_mb,
+            physical_core_count(),
         );
         let effective_num_ctx = self.budgeter.num_ctx.min(model_profile.recommended_num_ctx);
         self.live_metrics
@@ -1356,6 +1411,10 @@ impl AgentEngine {
         ));
         if !route.active_skills.is_empty() {
             addendum_parts.push(format!("ACTIVE_SKILLS: {}", route.active_skills.join(", ")));
+            addendum_parts.push(
+                "STAGED_DIRECTIVE: Kerjakan secara terstruktur dalam 3 tahap (1. Micro-Plan singkat, 2. Eksekusi tool terarah, 3. Sintesis & verifikasi bukti)."
+                    .to_string(),
+            );
             for skill_id in &route.active_skills {
                 if let Ok(corrs) = self.memory.get_skill_corrections(skill_id) {
                     for c in corrs.into_iter().take(2) {
@@ -1432,8 +1491,12 @@ impl AgentEngine {
                 options: Some(ChatOptions {
                     num_ctx: Some(effective_num_ctx),
                     num_predict: Some(model_profile.recommended_num_predict),
-                    temperature: Some(0.2),
-                    top_p: Some(0.9),
+                    min_p: Some(model_profile.min_p),
+                    top_p: Some(model_profile.top_p),
+                    top_k: Some(model_profile.top_k),
+                    num_thread: Some(model_profile.num_thread),
+                    num_batch: Some(model_profile.num_batch),
+                    temperature: Some(0.25),
                     repeat_penalty: Some(1.08),
                 }),
                 keep_alive: None,
@@ -1574,12 +1637,32 @@ impl AgentEngine {
                     auto_continues += 1;
                     self.emit_log("INFO", "LLM", "done_reason=length — auto-continuing response")
                         .await;
-                    history.push(PromptMessage::assistant(&step_answer));
+                    let _ = self
+                .event_tx
+                .send(EngineEvent::ProcessingStage {
+                    block: 2,
+                    total_blocks: 3,
+                    label: "Block 2/3: Eksekusi Terarah".to_string(),
+                })
+                .await;
+
+            // Stage-boundary pruning: compact older completed tool outputs before adding new step outputs
+            history = compact_old_tool_outputs(&history);
+            history.push(PromptMessage::assistant(&step_answer));
                     history.push(PromptMessage::user(
                         "Lanjutkan jawabanmu tepat dari kata terakhir tanpa mengulang.",
                     ));
                     continue;
                 }
+
+                let _ = self
+                    .event_tx
+                    .send(EngineEvent::ProcessingStage {
+                        block: 3,
+                        total_blocks: 3,
+                        label: "Block 3/3: Sintesis & Verifikasi".to_string(),
+                    })
+                    .await;
 
                 let (actual_skills, full_thinking) = self
                     .active_turn
@@ -1616,6 +1699,17 @@ impl AgentEngine {
                 break;
             }
 
+            let _ = self
+                .event_tx
+                .send(EngineEvent::ProcessingStage {
+                    block: 2,
+                    total_blocks: 3,
+                    label: "Block 2/3: Eksekusi Terarah".to_string(),
+                })
+                .await;
+
+            // Stage-boundary pruning: compact older completed tool outputs before adding new step outputs
+            history = compact_old_tool_outputs(&history);
             history.push(PromptMessage::assistant(&step_answer));
 
             for call in step_tool_calls {
@@ -1879,6 +1973,19 @@ impl AgentEngine {
                 let target = args["subpath"].as_str();
                 scan_workspace_security(&self.config.workspace_root, target)
             }
+            "dependency_audit" => run_dependency_audit(&self.config.workspace_root),
+            "memory_graph" => {
+                let sym = args["symbol"].as_str();
+                query_memory_graph(&self.config.workspace_root, sym)
+            }
+            "test_runner" => {
+                let filter = args["filter"].as_str();
+                run_project_tests(&self.config.workspace_root, filter).await
+            }
+            "perf_check" => {
+                let target = args["subpath"].as_str();
+                run_perf_check(&self.config.workspace_root, target)
+            }
             other => Err(format!("Unknown tool '{other}'")),
         }
     }
@@ -2136,6 +2243,40 @@ fn tool_schema_for(name: &str) -> Option<serde_json::Value> {
                 }
             }),
         ),
+        "dependency_audit" => (
+            "Audit direct dependencies, unpinned/wildcard versions, and license metadata in Cargo.toml, package.json, requirements.txt, pyproject.toml, or go.mod.",
+            serde_json::json!({
+                "type": "object",
+                "properties": {}
+            }),
+        ),
+        "memory_graph" => (
+            "Map cross-file imports or find which files reference a symbol across the workspace.",
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "symbol": { "type": "string", "description": "Optional symbol name to locate references" }
+                }
+            }),
+        ),
+        "test_runner" => (
+            "Auto-detect and run the project's test runner (cargo test, npm test, pytest, go test) with optional filter.",
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "filter": { "type": "string", "description": "Optional test name/pattern filter" }
+                }
+            }),
+        ),
+        "perf_check" => (
+            "Scan source files for nested loops, .clone()/Regex::new in loops, N+1 SQL queries, and sync I/O in async functions.",
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "subpath": { "type": "string", "description": "Optional relative file or subfolder to scan" }
+                }
+            }),
+        ),
         _ => return None,
     };
 
@@ -2164,6 +2305,10 @@ fn is_known_tool(name: &str) -> bool {
             | "activate_skill"
             | "live_docs_lookup"
             | "sec_audit_scan"
+            | "dependency_audit"
+            | "memory_graph"
+            | "test_runner"
+            | "perf_check"
     )
 }
 
@@ -2261,7 +2406,7 @@ mod tests {
             ..Default::default()
         };
         let mut engine = AgentEngine::new(cfg, mem, tx).unwrap();
-        assert_eq!(engine.router.manifests().count(), 9);
+        assert_eq!(engine.router.manifests().count(), 13);
         let (_cmd_tx, mut cmd_rx) = mpsc::channel(4);
 
         let err = engine

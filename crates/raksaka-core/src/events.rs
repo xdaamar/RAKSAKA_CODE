@@ -256,6 +256,11 @@ pub enum EngineEvent {
         session_id: String,
         messages: Vec<LoadedSessionMessage>,
     },
+    ProcessingStage {
+        block: u8,
+        total_blocks: u8,
+        label: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
