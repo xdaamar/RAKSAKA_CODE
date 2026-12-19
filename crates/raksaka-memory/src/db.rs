@@ -32,6 +32,71 @@ pub struct CalibratedModelRecord {
     pub smoke_test_passed: bool,
     pub calibrated_at: i64,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionSummary {
+    pub id: String,
+    pub title: String,
+    pub workspace_path: String,
+    pub message_count: usize,
+    pub size_bytes: u64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredMessage {
+    pub id: i64,
+    pub role: String,
+    pub raw_content: String,
+    pub thinking_content: String,
+    pub thinking_duration_ms: u64,
+    pub thinking_tokens: u32,
+    pub reported_skills: String,
+    pub actual_skills: String,
+    pub audit_status: String,
+    pub created_at: i64,
+}
+
+/// Returns `%LOCALAPPDATA%\RaksakaCode\sessions`, creating it if it does not exist.
+pub fn sessions_root_dir() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = base.join("RaksakaCode").join("sessions");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+fn dir_size_bytes(path: &Path) -> u64 {
+    if !path.exists() {
+        return 0;
+    }
+    let mut total = 0u64;
+    if let Ok(entries) = std::fs::read_dir(path) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                total = total.saturating_add(dir_size_bytes(&p));
+            } else if let Ok(meta) = entry.metadata() {
+                total = total.saturating_add(meta.len());
+            }
+        }
+    }
+    total
+}
+
+fn short_workspace_hash(workspace_path: &str) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in workspace_path.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    s.trim().chars().take(max_chars).collect()
+}
 pub fn now_unix_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -43,6 +108,7 @@ pub fn now_unix_secs() -> i64 {
 #[derive(Clone)]
 pub struct MemoryStore {
     conn: Arc<Mutex<Connection>>,
+    sessions_dir: Option<PathBuf>,
 }
 
 impl MemoryStore {
@@ -53,7 +119,9 @@ impl MemoryStore {
         let db_path = PathBuf::from(local_app_data)
             .join("RaksakaCode")
             .join("raksaka.db");
-        Self::open_at_path(&db_path)
+        let mut store = Self::open_at_path(&db_path)?;
+        store.sessions_dir = Some(sessions_root_dir());
+        Ok(store)
     }
 
     /// Opens (or creates) a SQLite database at the given file path.
@@ -64,16 +132,27 @@ impl MemoryStore {
             }
         }
         let conn = Connection::open(path)?;
-        Self::init_connection(conn)
+        let sessions_dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.join("sessions"));
+        Self::init_connection(conn, sessions_dir)
     }
 
     /// Opens an in-memory SQLite database for unit and integration tests.
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
-        Self::init_connection(conn)
+        Self::init_connection(conn, None)
     }
 
-    fn init_connection(conn: Connection) -> Result<Self> {
+    /// Overrides the per-session disk attachment directory (useful for isolated tests).
+    pub fn with_sessions_dir(mut self, dir: PathBuf) -> Self {
+        let _ = std::fs::create_dir_all(&dir);
+        self.sessions_dir = Some(dir);
+        self
+    }
+
+    fn init_connection(conn: Connection, sessions_dir: Option<PathBuf>) -> Result<Self> {
         // Apply mandatory RAM & SSD optimization PRAGMAs before schema creation
         // so auto_vacuum=INCREMENTAL takes effect on fresh databases.
         conn.execute_batch(
@@ -91,6 +170,7 @@ impl MemoryStore {
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            sessions_dir,
         })
     }
 
@@ -466,5 +546,218 @@ impl MemoryStore {
         Ok(rec.smoke_test_passed
             && rec.rules_sha256 == current_rules_sha256
             && rec.user_name == current_user_name)
+    }
+
+    /// Ensures a session exists and refreshes its `updated_at` timestamp.
+    /// Truncates `title` safely by Unicode scalar count (`chars().take(60)`).
+    pub fn ensure_session(
+        &self,
+        session_id: &str,
+        workspace_path: &str,
+        model_name: &str,
+        title: &str,
+    ) -> Result<()> {
+        let now = now_unix_secs();
+        let clean_title = {
+            let t = truncate_chars(title, 60);
+            if t.is_empty() {
+                "New Session".to_string()
+            } else {
+                t
+            }
+        };
+        let ws_hash = short_workspace_hash(workspace_path);
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "
+            INSERT INTO sessions (id, workspace_path, workspace_hash, model_name, title, created_at, updated_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
+            ON CONFLICT(id) DO UPDATE SET
+                workspace_path = excluded.workspace_path,
+                workspace_hash = excluded.workspace_hash,
+                model_name = excluded.model_name,
+                title = CASE WHEN sessions.title = '' OR sessions.title = 'New Session' THEN excluded.title ELSE sessions.title END,
+                updated_at = excluded.updated_at
+            ",
+            rusqlite::params![session_id, workspace_path, ws_hash, model_name, clean_title, now],
+        )?;
+        Ok(())
+    }
+
+    /// Inserts a chat message into `messages` and updates `sessions.updated_at`.
+    pub fn save_message(&self, session_id: &str, msg: &StoredMessage) -> Result<()> {
+        let now = if msg.created_at > 0 {
+            msg.created_at
+        } else {
+            now_unix_secs()
+        };
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "
+            INSERT INTO messages (
+                session_id, role, raw_content, thinking_content, thinking_duration_ms,
+                thinking_tokens, reported_skills, actual_skills, audit_status, created_at
+            )
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            ",
+            rusqlite::params![
+                session_id,
+                msg.role,
+                msg.raw_content,
+                msg.thinking_content,
+                msg.thinking_duration_ms as i64,
+                msg.thinking_tokens as i64,
+                msg.reported_skills,
+                msg.actual_skills,
+                msg.audit_status,
+                now
+            ],
+        )?;
+        conn.execute(
+            "UPDATE sessions SET updated_at = ?2 WHERE id = ?1",
+            rusqlite::params![session_id, now],
+        )?;
+        Ok(())
+    }
+
+    /// Lists all sessions ordered by `updated_at DESC` with message counts and exact byte sizes.
+    pub fn list_sessions_with_sizes(&self) -> Result<Vec<SessionSummary>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "
+            SELECT
+                s.id,
+                s.title,
+                s.workspace_path,
+                s.updated_at,
+                COALESCE((SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id), 0) AS msg_count,
+                COALESCE((
+                    SELECT SUM(
+                        LENGTH(CAST(m.raw_content AS BLOB)) +
+                        LENGTH(CAST(m.thinking_content AS BLOB))
+                    )
+                    FROM messages m WHERE m.session_id = s.id
+                ), 0) AS msg_bytes,
+                COALESCE((
+                    SELECT SUM(
+                        LENGTH(CAST(c.partial_thinking AS BLOB)) +
+                        LENGTH(CAST(c.partial_response AS BLOB)) +
+                        LENGTH(CAST(c.active_skills_json AS BLOB)) +
+                        LENGTH(CAST(c.pending_tools_json AS BLOB)) +
+                        LENGTH(CAST(c.executed_tools_json AS BLOB))
+                    )
+                    FROM session_checkpoints c WHERE c.session_id = s.id
+                ), 0) AS cp_bytes,
+                COALESCE((
+                    SELECT SUM(COALESCE(LENGTH(u.previous_content), 0))
+                    FROM file_undo_snapshots u WHERE u.session_id = s.id
+                ), 0) AS undo_bytes
+            FROM sessions s
+            ORDER BY s.updated_at DESC, s.id ASC
+            ",
+        )?;
+
+        let rows = stmt.query_map([], |r| {
+            let id: String = r.get(0)?;
+            let title: String = r.get(1)?;
+            let workspace_path: String = r.get(2)?;
+            let updated_at: i64 = r.get(3)?;
+            let msg_count: i64 = r.get(4)?;
+            let msg_bytes: i64 = r.get(5)?;
+            let cp_bytes: i64 = r.get(6)?;
+            let undo_bytes: i64 = r.get(7)?;
+            Ok((
+                id,
+                title,
+                workspace_path,
+                updated_at,
+                msg_count,
+                msg_bytes + cp_bytes + undo_bytes,
+            ))
+        })?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, title, workspace_path, updated_at, msg_count, db_bytes) = row?;
+            let disk_bytes = self
+                .sessions_dir
+                .as_ref()
+                .map(|root| dir_size_bytes(&root.join(&id)))
+                .unwrap_or(0);
+            out.push(SessionSummary {
+                id,
+                title,
+                workspace_path,
+                message_count: msg_count.max(0) as usize,
+                size_bytes: (db_bytes.max(0) as u64).saturating_add(disk_bytes),
+                updated_at,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Loads the latest `limit` messages for `session_id` in chronological order.
+    pub fn load_session_messages(
+        &self,
+        session_id: &str,
+        limit: usize,
+    ) -> Result<Vec<StoredMessage>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "
+            SELECT id, role, raw_content, thinking_content, thinking_duration_ms,
+                   thinking_tokens, reported_skills, actual_skills, audit_status, created_at
+            FROM messages
+            WHERE session_id = ?1
+            ORDER BY id DESC
+            LIMIT ?2
+            ",
+        )?;
+        let rows = stmt.query_map(rusqlite::params![session_id, limit as i64], |r| {
+            Ok(StoredMessage {
+                id: r.get(0)?,
+                role: r.get(1)?,
+                raw_content: r.get(2)?,
+                thinking_content: r.get(3)?,
+                thinking_duration_ms: r.get::<_, i64>(4)?.max(0) as u64,
+                thinking_tokens: r.get::<_, i64>(5)?.max(0) as u32,
+                reported_skills: r.get(6)?,
+                actual_skills: r.get(7)?,
+                audit_status: r.get(8)?,
+                created_at: r.get(9)?,
+            })
+        })?;
+        let mut msgs: Vec<StoredMessage> = rows.collect::<std::result::Result<Vec<_>, _>>()?;
+        msgs.reverse();
+        Ok(msgs)
+    }
+
+    /// Deletes a session (`ON DELETE CASCADE` removes messages, checkpoints, and undo snapshots),
+    /// removes its per-session directory if present, and runs `PRAGMA incremental_vacuum(200)`.
+    pub fn delete_session_and_reclaim(&self, session_id: &str) -> Result<()> {
+        {
+            let conn = self.lock_conn()?;
+            conn.execute(
+                "DELETE FROM sessions WHERE id = ?1",
+                rusqlite::params![session_id],
+            )?;
+            conn.execute_batch("PRAGMA incremental_vacuum(200);")?;
+        }
+        if let Some(root) = &self.sessions_dir {
+            let session_dir = root.join(session_id);
+            if session_dir.exists() {
+                let _ = std::fs::remove_dir_all(&session_dir);
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns the total byte size across all persisted sessions.
+    pub fn total_sessions_size_bytes(&self) -> Result<u64> {
+        let total = self
+            .list_sessions_with_sizes()?
+            .into_iter()
+            .fold(0u64, |acc, s| acc.saturating_add(s.size_bytes));
+        Ok(total)
     }
 }

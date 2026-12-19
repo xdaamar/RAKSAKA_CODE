@@ -205,6 +205,7 @@ pub async fn calibrate_brain(
         tools: None,
         options: Some(ChatOptions {
             num_ctx: Some(config.num_ctx),
+            num_predict: None,
             temperature: Some(config.temperature),
             top_p: Some(config.top_p),
             repeat_penalty: Some(config.repeat_penalty),
@@ -234,6 +235,7 @@ pub async fn calibrate_brain(
         tools: None,
         options: Some(ChatOptions {
             num_ctx: Some(config.num_ctx),
+            num_predict: None,
             temperature: Some(0.0),
             top_p: Some(config.top_p),
             repeat_penalty: Some(config.repeat_penalty),
@@ -392,6 +394,7 @@ where
         tools: None,
         options: Some(ChatOptions {
             num_ctx: Some(config.num_ctx),
+            num_predict: None,
             temperature: Some(config.temperature),
             top_p: Some(config.top_p),
             repeat_penalty: Some(config.repeat_penalty),
@@ -407,6 +410,7 @@ where
         tools: None,
         options: Some(ChatOptions {
             num_ctx: Some(config.num_ctx),
+            num_predict: None,
             temperature: Some(0.0),
             top_p: Some(config.top_p),
             repeat_penalty: Some(config.repeat_penalty),

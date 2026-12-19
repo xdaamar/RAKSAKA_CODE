@@ -7,7 +7,10 @@ pub mod skill_learning;
 pub mod undo;
 
 pub use checkpoints::{ExecutedToolRecord, PendingToolCall, SessionCheckpoint};
-pub use db::{now_unix_secs, CalibratedModelRecord, MemoryError, MemoryStore, Result};
+pub use db::{
+    now_unix_secs, sessions_root_dir, CalibratedModelRecord, MemoryError, MemoryStore, Result,
+    SessionSummary, StoredMessage,
+};
 pub use episodic::{distill_to_token_budget, estimate_tokens, EpisodicLesson, PruneReport};
 pub use skill_learning::{DocsCacheEntry, SkillCorrection, SkillStats};
 pub use undo::FileUndoSnapshot;
@@ -359,5 +362,80 @@ mod tests {
                 "Damar",
             )
             .expect("stale rules"));
+    }
+
+    #[test]
+    fn session_persistence_sizes_load_and_clean_delete() {
+        let uniq = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let sessions_dir = std::env::temp_dir().join(format!("raksaka_sessions_test_{uniq}"));
+        let store = MemoryStore::open_in_memory()
+            .expect("open")
+            .with_sessions_dir(sessions_dir.clone());
+
+        // Emoji-heavy title longer than 60 chars must never panic on UTF-8 boundary
+        let emoji_title = "🚀🔥😎 Fix UTF-8 boundary crash in Raksaka Code v1.0.3 🧠⚡✅🇮🇩👨‍💻🎉✨";
+        store
+            .ensure_session("sess-emoji", "C:\\repo\\raksaka", "raksaka-qwen3.5:9b", emoji_title)
+            .expect("ensure_session");
+
+        // Save 3 messages
+        for idx in 1..=3 {
+            store
+                .save_message(
+                    "sess-emoji",
+                    &StoredMessage {
+                        id: 0,
+                        role: if idx % 2 == 1 { "user" } else { "assistant" }.into(),
+                        raw_content: format!("Message #{idx} 🚀"),
+                        thinking_content: if idx == 2 {
+                            "Thinking... 🧠".into()
+                        } else {
+                            String::new()
+                        },
+                        thinking_duration_ms: 120,
+                        thinking_tokens: 4,
+                        reported_skills: "systematic-debug".into(),
+                        actual_skills: "systematic-debug".into(),
+                        audit_status: "verified".into(),
+                        created_at: 1_700_000_000 + idx,
+                    },
+                )
+                .expect("save_message");
+        }
+
+        // Add an attachment file in the session's disk directory
+        let sess_disk = sessions_dir.join("sess-emoji");
+        fs::create_dir_all(&sess_disk).expect("mkdir");
+        fs::write(sess_disk.join("thumb.png"), vec![1u8; 256]).expect("write");
+
+        let loaded = store
+            .load_session_messages("sess-emoji", 2)
+            .expect("load_session_messages");
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[0].raw_content, "Message #2 🚀");
+        assert_eq!(loaded[1].raw_content, "Message #3 🚀");
+
+        let summaries = store.list_sessions_with_sizes().expect("list_sessions");
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].title.chars().count(), 60);
+        assert_eq!(summaries[0].message_count, 3);
+        assert!(summaries[0].size_bytes >= 256);
+        assert_eq!(
+            store.total_sessions_size_bytes().expect("total"),
+            summaries[0].size_bytes
+        );
+
+        // Delete & reclaim
+        store
+            .delete_session_and_reclaim("sess-emoji")
+            .expect("delete_session");
+        assert!(store.list_sessions_with_sizes().expect("empty").is_empty());
+        assert_eq!(store.total_sessions_size_bytes().expect("zero"), 0);
+        assert!(!sess_disk.exists());
+
+        let _ = fs::remove_dir_all(&sessions_dir);
     }
 }

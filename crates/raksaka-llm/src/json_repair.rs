@@ -63,6 +63,73 @@ pub fn repair_and_validate_args(
     Ok(val)
 }
 
+/// Extract candidate JSON tool-call blocks from free-form assistant text:
+/// - `<tool_call>...</tool_call>` XML-style blocks (used by Qwen/Gemma/Hermes models)
+/// - Fenced ```` ```json ... ``` ```` or ```` ``` ... ``` ```` blocks containing a JSON object
+///
+/// All scanning is UTF-8 safe (byte offsets always come from ASCII tag matches).
+pub fn extract_tool_call_blocks(text: &str) -> Vec<String> {
+    let mut blocks = Vec::new();
+    let mut cursor = 0usize;
+
+    while cursor < text.len() {
+        let Some(slice) = text.get(cursor..) else {
+            break;
+        };
+        if let Some(rel_open) = slice.find("<tool_call>") {
+            let content_start = cursor + rel_open + "<tool_call>".len();
+            if let Some(after_open) = text.get(content_start..) {
+                if let Some(rel_close) = after_open.find("</tool_call>") {
+                    let inner = after_open[..rel_close].trim();
+                    if !inner.is_empty() {
+                        blocks.push(inner.to_string());
+                    }
+                    cursor = content_start + rel_close + "</tool_call>".len();
+                    continue;
+                }
+            }
+            break;
+        }
+        break;
+    }
+
+    if !blocks.is_empty() {
+        return blocks;
+    }
+
+    // Fallback: extract fenced code blocks whose trimmed content starts with `{`.
+    let mut fence_cursor = 0usize;
+    while fence_cursor < text.len() {
+        let Some(slice) = text.get(fence_cursor..) else {
+            break;
+        };
+        let Some(rel_start) = slice.find("```") else {
+            break;
+        };
+        let after_start = fence_cursor + rel_start + 3;
+        let Some(rest) = text.get(after_start..) else {
+            break;
+        };
+        let Some(nl) = rest.find('\n') else {
+            break;
+        };
+        let body_start = after_start + nl + 1;
+        let Some(body_rest) = text.get(body_start..) else {
+            break;
+        };
+        let Some(rel_end) = body_rest.find("```") else {
+            break;
+        };
+        let candidate = body_rest[..rel_end].trim();
+        if candidate.starts_with('{') && candidate.ends_with('}') {
+            blocks.push(candidate.to_string());
+        }
+        fence_cursor = body_start + rel_end + 3;
+    }
+
+    blocks
+}
+
 fn json_type_name(v: &Value) -> &'static str {
     match v {
         Value::Null => "null",
@@ -270,5 +337,27 @@ mod tests {
         let raw = r#"{"path": "a.rs"}"#;
         let err = repair_and_validate_args(raw, &["path", "end_line"]).unwrap_err();
         assert!(matches!(err, JsonRepairError::MissingField { .. }));
+    }
+
+    #[test]
+    fn repairs_emoji_zwj_and_unicode_prose_wrapped_json() {
+        let raw = "Siap 😎🔥🚀✅!\n```json\n{\n  'note': 'Halo 👨‍💻 🇮🇩 🧠⚡📌',\n  'tags': ['🚀', '🔥',],\n}\n```\nSelesai!";
+        let val = repair_and_validate_args(raw, &["note", "tags"]).unwrap();
+        assert_eq!(val["note"], "Halo 👨‍💻 🇮🇩 🧠⚡📌");
+        assert_eq!(val["tags"], serde_json::json!(["🚀", "🔥"]));
+    }
+
+    #[test]
+    fn extracts_tool_call_xml_and_fenced_blocks_utf8_safe() {
+        let xml = "Halo 😎 <tool_call>{\"name\":\"read_range\",\"arguments\":{\"path\":\"lib.rs\"}}</tool_call> ok <tool_call>{\"name\":\"list_dir\",\"arguments\":{}}</tool_call>";
+        let extracted = extract_tool_call_blocks(xml);
+        assert_eq!(extracted.len(), 2);
+        assert!(extracted[0].contains("read_range"));
+        assert!(extracted[1].contains("list_dir"));
+
+        let fenced = "Cek ya 🧠:\n```json\n{\"tool\":\"search_code\",\"query\":\"🚀\"}\n```\nDone!";
+        let extracted_fenced = extract_tool_call_blocks(fenced);
+        assert_eq!(extracted_fenced.len(), 1);
+        assert!(extracted_fenced[0].contains("search_code"));
     }
 }

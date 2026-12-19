@@ -169,7 +169,12 @@ mod tests {
     fn web_client_tier1_remains_available_when_agent_browser_missing() {
         let web_skill = parse_skill_md(include_str!("../../../skills/web-client/SKILL.md")).unwrap();
         let sec_skill = parse_skill_md(include_str!("../../../skills/sec-audit/SKILL.md")).unwrap();
-        let vis_skill = parse_skill_md(include_str!("../../../skills/visual-inspector/SKILL.md")).unwrap();
+        let live_docs_skill =
+            parse_skill_md(include_str!("../../../skills/live-docs/SKILL.md")).unwrap();
+        let data_skill =
+            parse_skill_md(include_str!("../../../skills/local-data/SKILL.md")).unwrap();
+        let vis_skill =
+            parse_skill_md(include_str!("../../../skills/visual-inspector/SKILL.md")).unwrap();
 
         let report = probe_with_finder(|bin| {
             if bin == "git" {
@@ -179,11 +184,16 @@ mod tests {
             }
         });
 
-        let (map, details) =
-            probe_skills_availability(&[web_skill, sec_skill, vis_skill], &report, false);
+        let (map, details) = probe_skills_availability(
+            &[web_skill, sec_skill, live_docs_skill, data_skill, vis_skill],
+            &report,
+            false,
+        );
 
         assert_eq!(map.get("web-client"), Some(&true));
-        assert_eq!(map.get("sec-audit"), Some(&false));
+        assert_eq!(map.get("sec-audit"), Some(&true));
+        assert_eq!(map.get("live-docs"), Some(&true));
+        assert_eq!(map.get("local-data"), Some(&false));
         assert_eq!(map.get("visual-inspector"), Some(&false));
 
         let web_info = details.iter().find(|d| d.skill_id == "web-client").unwrap();

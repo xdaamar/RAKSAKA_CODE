@@ -2,7 +2,7 @@
 id: live-docs
 version: "1.0"
 requires_cli: ["ctx7"]
-tier1_builtin: false
+tier1_builtin: true
 requires_vision: false
 ram_tier: low
 exclusive_tools: ["docs_lookup"]

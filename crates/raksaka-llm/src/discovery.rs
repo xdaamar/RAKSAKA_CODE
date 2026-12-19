@@ -61,6 +61,48 @@ pub enum RamFitLevel {
     Unknown,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelProfile {
+    pub supports_think_param: bool,
+    pub recommended_num_ctx: u32,
+    pub recommended_num_predict: i32,
+    pub max_tools_per_turn: usize,
+    pub min_free_ram_mb: u64,
+    pub is_tight_12b_plus: bool,
+}
+
+/// Build runtime parameter recommendations tailored to model architecture and usable system RAM.
+pub fn build_model_profile(
+    model_id: &str,
+    size_bytes: Option<u64>,
+    usable_ram_mb: u64,
+) -> ModelProfile {
+    let lower = model_id.to_ascii_lowercase();
+    let supports_think_param =
+        lower.contains("qwen3") || lower.contains("deepseek-r1") || lower.contains("qwq");
+    let is_tight_12b_plus = size_bytes.unwrap_or(0) >= 6_800_000_000 && usable_ram_mb <= 16_500;
+
+    if is_tight_12b_plus {
+        ModelProfile {
+            supports_think_param,
+            recommended_num_ctx: 4096,
+            recommended_num_predict: 2048,
+            max_tools_per_turn: 4,
+            min_free_ram_mb: 8500,
+            is_tight_12b_plus: true,
+        }
+    } else {
+        ModelProfile {
+            supports_think_param,
+            recommended_num_ctx: 8192,
+            recommended_num_predict: 4096,
+            max_tools_per_turn: 6,
+            min_free_ram_mb: 6500,
+            is_tight_12b_plus: false,
+        }
+    }
+}
+
 /// Estimate whether a model of `size_bytes` fits comfortably in `usable_ram_mb` alongside OS + KV cache.
 pub fn estimate_ram_fit(size_bytes: Option<u64>, usable_ram_mb: u64) -> RamFitLevel {
     let Some(bytes) = size_bytes else {
@@ -393,6 +435,33 @@ mod tests {
             }
         });
         format!("http://{}", addr)
+    }
+
+    #[test]
+    fn build_model_profile_differentiates_gemma_12b_and_qwen35_9b() {
+        let gemma = build_model_profile(
+            "gemma-4-abliterated:12b",
+            Some(7_600_000_000),
+            14_028,
+        );
+        assert!(!gemma.supports_think_param);
+        assert!(gemma.is_tight_12b_plus);
+        assert_eq!(gemma.recommended_num_ctx, 4096);
+        assert_eq!(gemma.recommended_num_predict, 2048);
+        assert_eq!(gemma.max_tools_per_turn, 4);
+        assert_eq!(gemma.min_free_ram_mb, 8500);
+
+        let qwen = build_model_profile(
+            "huihui_ai/qwen3.5-abliterated:9b",
+            Some(5_800_000_000),
+            14_028,
+        );
+        assert!(qwen.supports_think_param);
+        assert!(!qwen.is_tight_12b_plus);
+        assert_eq!(qwen.recommended_num_ctx, 8192);
+        assert_eq!(qwen.recommended_num_predict, 4096);
+        assert_eq!(qwen.max_tools_per_turn, 6);
+        assert_eq!(qwen.min_free_ram_mb, 6500);
     }
 
     #[test]

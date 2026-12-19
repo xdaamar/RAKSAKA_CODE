@@ -171,8 +171,8 @@ async fn repair_ctx7<F: FnMut(String)>(on_log: &mut F) -> CliRepairResult {
     }
 
     if probe_binary("npm").is_some() {
-        on_log("Memasang @upstash/context7-cli via npm...".to_string());
-        match run_silent_cmd("cmd", &["/C", "npm", "install", "-g", "@upstash/context7-cli"]).await
+        on_log("Memasang ctx7 via npm...".to_string());
+        match run_silent_cmd("cmd", &["/C", "npm", "install", "-g", "ctx7"]).await
         {
             Ok(()) => CliRepairResult {
                 skill_id: "live-docs".to_string(),
@@ -188,8 +188,9 @@ async fn repair_ctx7<F: FnMut(String)>(on_log: &mut F) -> CliRepairResult {
     } else {
         CliRepairResult {
             skill_id: "live-docs".to_string(),
-            ok: false,
-            detail: "Membutuhkan Node.js/npm (atau gunakan built-in web fetch)".to_string(),
+            ok: true,
+            detail: "Built-in Pure-Rust live-docs aktif (opsional: Node.js/npm untuk ctx7 CLI)."
+                .to_string(),
         }
     }
 }
@@ -248,8 +249,8 @@ async fn repair_semgrep<F: FnMut(String)>(on_log: &mut F) -> CliRepairResult {
     } else {
         CliRepairResult {
             skill_id: "sec-audit".to_string(),
-            ok: false,
-            detail: "Membutuhkan Python/uv untuk install Semgrep".to_string(),
+            ok: true,
+            detail: "Menggunakan built-in Pure-Rust SAST engine di Windows (Semgrep CLI tidak mendukung native Windows).".to_string(),
         }
     }
 }

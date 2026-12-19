@@ -2,7 +2,7 @@
 id: sec-audit
 version: "1.0"
 requires_cli: ["semgrep"]
-tier1_builtin: false
+tier1_builtin: true
 requires_vision: false
 ram_tier: low
 exclusive_tools: ["semgrep_scan"]

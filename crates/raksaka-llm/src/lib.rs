@@ -7,11 +7,13 @@ pub mod ollama_client;
 pub mod vision;
 
 pub use discovery::{
-    discover_from_endpoints, discover_local_models, estimate_ram_fit, DiscoveredModel,
-    DiscoveryReport, LocalProvider, RamFitLevel,
+    build_model_profile, discover_from_endpoints, discover_local_models, estimate_ram_fit,
+    DiscoveredModel, DiscoveryReport, LocalProvider, ModelProfile, RamFitLevel,
 };
 pub use env_checker::{EnvCheckItem, EnvCheckReport, EnvChecker};
-pub use json_repair::{repair_and_validate_args, repair_tool_json, JsonRepairError};
+pub use json_repair::{
+    extract_tool_call_blocks, repair_and_validate_args, repair_tool_json, JsonRepairError,
+};
 pub use ollama_client::{
     chat_once_openai_compat, chat_stream_openai_compat, ChatMessage, ChatOptions, ChatRequest,
     ChatResponse, ChatStreamChunk, CreateModelRequest, CreateModelResponse, LlmError, ModelTag,

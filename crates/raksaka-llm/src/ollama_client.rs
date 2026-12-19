@@ -79,6 +79,8 @@ pub struct ChatOptions {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub num_ctx: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub num_predict: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub top_p: Option<f32>,
@@ -107,6 +109,7 @@ pub struct ChatResponse {
     pub message: Option<ChatMessage>,
     #[serde(default)]
     pub done: bool,
+    pub done_reason: Option<String>,
     pub eval_count: Option<u64>,
     pub eval_duration: Option<u64>,
     pub prompt_eval_count: Option<u64>,
@@ -118,6 +121,7 @@ pub struct ChatStreamChunk {
     pub content_delta: Option<String>,
     pub tool_calls: Vec<OllamaToolCall>,
     pub done: bool,
+    pub done_reason: Option<String>,
     pub eval_count: Option<u64>,
     pub eval_duration: Option<u64>,
 }
@@ -264,6 +268,7 @@ fn trailing_partial_prefix(haystack: &str, tag: &str) -> usize {
     let max_len = haystack.len().min(tag.len().saturating_sub(1));
     for len in (1..=max_len).rev() {
         if haystack.is_char_boundary(haystack.len() - len)
+            && tag.is_char_boundary(len)
             && haystack.ends_with(&tag[..len])
         {
             return len;
@@ -332,7 +337,7 @@ impl OllamaClient {
         let mut byte_stream = resp.bytes_stream();
 
         tokio::spawn(async move {
-            let mut line_buf = String::new();
+            let mut raw_buf: Vec<u8> = Vec::new();
             let mut splitter = ThinkTagSplitter::new();
 
             loop {
@@ -346,14 +351,14 @@ impl OllamaClient {
 
                 match next_item {
                     Some(Ok(bytes)) => {
-                        let chunk_str = String::from_utf8_lossy(&bytes);
-                        line_buf.push_str(&chunk_str);
+                        raw_buf.extend_from_slice(&bytes);
 
-                        while let Some(nl_pos) = line_buf.find('\n') {
-                            let raw_line = line_buf[..nl_pos].trim().to_string();
-                            line_buf.drain(..=nl_pos);
+                        while let Some(nl_pos) = raw_buf.iter().position(|&b| b == b'\n') {
+                            let line_bytes: Vec<u8> = raw_buf.drain(..=nl_pos).collect();
+                            let line_lossy = String::from_utf8_lossy(&line_bytes);
+                            let raw_line = line_lossy.trim();
 
-                            if let Some(parsed) = parse_stream_line(&raw_line, &mut splitter) {
+                            if let Some(parsed) = parse_stream_line(raw_line, &mut splitter) {
                                 let is_done = parsed.as_ref().map(|c| c.done).unwrap_or(false);
                                 if tx.send(parsed).await.is_err() {
                                     return;
@@ -369,11 +374,15 @@ impl OllamaClient {
                         return;
                     }
                     None => {
-                        let tail = line_buf.trim().to_string();
-                        if !tail.is_empty() {
-                            if let Some(parsed) = parse_stream_line(&tail, &mut splitter) {
-                                let _ = tx.send(parsed).await;
+                        if !raw_buf.is_empty() {
+                            let tail_lossy = String::from_utf8_lossy(&raw_buf);
+                            let tail = tail_lossy.trim();
+                            if !tail.is_empty() {
+                                if let Some(parsed) = parse_stream_line(tail, &mut splitter) {
+                                    let _ = tx.send(parsed).await;
+                                }
                             }
+                            raw_buf.clear();
                         }
                         let (rem_think, rem_vis) = splitter.finish();
                         if !rem_think.is_empty() || !rem_vis.is_empty() {
@@ -553,7 +562,7 @@ pub async fn chat_stream_openai_compat(
     let mut byte_stream = resp.bytes_stream();
 
     tokio::spawn(async move {
-        let mut line_buf = String::new();
+        let mut raw_buf: Vec<u8> = Vec::new();
         let mut splitter = ThinkTagSplitter::new();
         let mut pending_tools: Vec<(String, String)> = Vec::new();
 
@@ -568,15 +577,15 @@ pub async fn chat_stream_openai_compat(
 
             match next_item {
                 Some(Ok(bytes)) => {
-                    let chunk_str = String::from_utf8_lossy(&bytes);
-                    line_buf.push_str(&chunk_str);
+                    raw_buf.extend_from_slice(&bytes);
 
-                    while let Some(nl_pos) = line_buf.find('\n') {
-                        let raw_line = line_buf[..nl_pos].trim().to_string();
-                        line_buf.drain(..=nl_pos);
+                    while let Some(nl_pos) = raw_buf.iter().position(|&b| b == b'\n') {
+                        let line_bytes: Vec<u8> = raw_buf.drain(..=nl_pos).collect();
+                        let line_lossy = String::from_utf8_lossy(&line_bytes);
+                        let raw_line = line_lossy.trim();
 
                         if let Some(parsed) = parse_openai_sse_line(
-                            &raw_line,
+                            raw_line,
                             &mut splitter,
                             &mut pending_tools,
                         ) {
@@ -595,13 +604,17 @@ pub async fn chat_stream_openai_compat(
                     return;
                 }
                 None => {
-                    let tail = line_buf.trim().to_string();
-                    if !tail.is_empty() {
-                        if let Some(parsed) =
-                            parse_openai_sse_line(&tail, &mut splitter, &mut pending_tools)
-                        {
-                            let _ = tx.send(parsed).await;
+                    if !raw_buf.is_empty() {
+                        let tail_lossy = String::from_utf8_lossy(&raw_buf);
+                        let tail = tail_lossy.trim();
+                        if !tail.is_empty() {
+                            if let Some(parsed) =
+                                parse_openai_sse_line(tail, &mut splitter, &mut pending_tools)
+                            {
+                                let _ = tx.send(parsed).await;
+                            }
                         }
+                        raw_buf.clear();
                     }
                     let (rem_think, rem_vis) = splitter.finish();
                     let finalized_tools = finalize_pending_openai_tools(&mut pending_tools);
@@ -694,6 +707,9 @@ pub async fn chat_once_openai_compat(
             thinking,
         }),
         done: true,
+        done_reason: val["choices"][0]["finish_reason"]
+            .as_str()
+            .map(ToString::to_string),
         eval_count: val["usage"]["completion_tokens"].as_u64(),
         eval_duration: None,
         prompt_eval_count: val["usage"]["prompt_tokens"].as_u64(),
@@ -812,7 +828,8 @@ fn parse_openai_sse_line(
         }
     }
 
-    let finished = choice["finish_reason"].is_string();
+    let finish_reason = choice["finish_reason"].as_str().map(ToString::to_string);
+    let finished = finish_reason.is_some();
     let tool_calls = if finished {
         let (rem_think, rem_vis) = splitter.finish();
         combined_think.push_str(&rem_think);
@@ -827,6 +844,7 @@ fn parse_openai_sse_line(
         content_delta: (!visible_content.is_empty()).then_some(visible_content),
         tool_calls,
         done: finished,
+        done_reason: finish_reason,
         eval_count: val["usage"]["completion_tokens"].as_u64(),
         eval_duration: None,
     }))
@@ -893,6 +911,7 @@ fn parse_stream_line(
                 content_delta: (!visible_content.is_empty()).then_some(visible_content),
                 tool_calls,
                 done: resp.done,
+                done_reason: resp.done_reason,
                 eval_count: resp.eval_count,
                 eval_duration: resp.eval_duration,
             }))
@@ -906,6 +925,80 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn think_tag_splitter_handles_emoji_zwj_and_partial_tags() {
+        let mut s = ThinkTagSplitter::new();
+        let mut think = String::new();
+        let mut vis = String::new();
+        let payload = "Halo 😎🔥🚀<think>mikir 🧠⚡📌🇮🇩 👨‍💻</think>Siap ✅<thi";
+        for ch in payload.chars() {
+            let mut buf = [0u8; 4];
+            let chunk = ch.encode_utf8(&mut buf);
+            let (t, v) = s.push(chunk);
+            think.push_str(&t);
+            vis.push_str(&v);
+        }
+        let (rt, rv) = s.finish();
+        think.push_str(&rt);
+        vis.push_str(&rv);
+        assert_eq!(think, "mikir 🧠⚡📌🇮🇩 👨‍💻");
+        assert_eq!(vis, "Halo 😎🔥🚀Siap ✅<thi");
+    }
+
+    #[tokio::test]
+    async fn chat_stream_preserves_multibyte_emoji_split_across_tcp_chunks() {
+        let line = "{\"message\":{\"role\":\"assistant\",\"content\":\"Halo 😎🔥🚀✅🧠⚡📌🇮🇩 👨‍💻!\"},\"done\":true}\n";
+        let raw_bytes = line.as_bytes();
+        let split_at = raw_bytes
+            .windows(4)
+            .position(|w| w == "😎".as_bytes())
+            .unwrap()
+            + 2; // Split right in the middle of the 4-byte emoji!
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let part1 = raw_bytes[..split_at].to_vec();
+        let part2 = raw_bytes[split_at..].to_vec();
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = sock.read(&mut buf).await;
+                let headers = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    raw_bytes.len()
+                );
+                let _ = sock.write_all(headers.as_bytes()).await;
+                let _ = sock.write_all(&part1).await;
+                let _ = sock.flush().await;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                let _ = sock.write_all(&part2).await;
+                let _ = sock.flush().await;
+            }
+        });
+
+        let client = OllamaClient::new(format!("http://{}", addr)).unwrap();
+        let req = ChatRequest {
+            model: "raksaka-qwen3.5:9b".into(),
+            messages: vec![ChatMessage::user("test emoji")],
+            stream: true,
+            think: None,
+            tools: None,
+            options: None,
+            keep_alive: None,
+        };
+
+        let mut rx = client.chat_stream(req, CancellationToken::new()).await.unwrap();
+        let mut content = String::new();
+        while let Some(item) = rx.recv().await {
+            let chunk = item.unwrap();
+            if let Some(c) = chunk.content_delta {
+                content.push_str(&c);
+            }
+        }
+        assert_eq!(content, "Halo 😎🔥🚀✅🧠⚡📌🇮🇩 👨‍💻!");
+        assert!(!content.contains('\u{FFFD}'));
+    }
 
     #[test]
     fn think_tag_splitter_handles_split_chunks() {
@@ -1094,6 +1187,57 @@ mod tests {
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0]["type"], "function");
         assert_eq!(tools[0]["function"]["name"], "read_range");
+    }
+
+    #[tokio::test]
+    async fn chat_stream_parses_done_reason_from_ollama_and_openai() {
+        let ollama_body = "{\"message\":{\"role\":\"assistant\",\"content\":\"potong\"},\"done\":true,\"done_reason\":\"length\"}\n".to_string();
+        let ollama_url = spawn_mock_server(ollama_body).await;
+        let client = OllamaClient::new(ollama_url).unwrap();
+        let req = ChatRequest {
+            model: "gemma-4:12b".into(),
+            messages: vec![ChatMessage::user("hi")],
+            stream: true,
+            think: None,
+            tools: None,
+            options: Some(ChatOptions {
+                num_predict: Some(2048),
+                ..Default::default()
+            }),
+            keep_alive: None,
+        };
+        let mut rx = client.chat_stream(req, CancellationToken::new()).await.unwrap();
+        let mut seen_reason = None;
+        while let Some(item) = rx.recv().await {
+            let chunk = item.unwrap();
+            if chunk.done {
+                seen_reason = chunk.done_reason;
+            }
+        }
+        assert_eq!(seen_reason.as_deref(), Some("length"));
+
+        let oai_body = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"length\"}]}\n\n".to_string();
+        let oai_url = spawn_mock_server(oai_body).await;
+        let oai_req = ChatRequest {
+            model: "gemma-4:12b".into(),
+            messages: vec![ChatMessage::user("hi")],
+            stream: true,
+            think: None,
+            tools: None,
+            options: None,
+            keep_alive: None,
+        };
+        let mut rx2 = chat_stream_openai_compat(&oai_url, oai_req, CancellationToken::new())
+            .await
+            .unwrap();
+        let mut oai_reason = None;
+        while let Some(item) = rx2.recv().await {
+            let chunk = item.unwrap();
+            if chunk.done {
+                oai_reason = chunk.done_reason;
+            }
+        }
+        assert_eq!(oai_reason.as_deref(), Some("length"));
     }
 
     #[tokio::test]
