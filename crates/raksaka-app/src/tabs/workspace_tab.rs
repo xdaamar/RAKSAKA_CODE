@@ -143,14 +143,14 @@ pub fn draw_workspace_tab(
     };
     draw_chat_viewport(hdc, chat_rect, state, theme, chat_hits, chrome_hits);
 
-    // Modern Neo-Brutalist Bottom Composer Card (3px Cyber Cyan border + 4px hard black shadow)
+    // Calm 10px-rounded Bottom Composer Card with 1px hairline border
     draw_brutalist_card(
         hdc,
         &comp_card,
         theme.brush_composer,
-        theme.brush_blue,
-        3,
-        4,
+        theme.brush_border_elevated,
+        1,
+        0,
         theme,
     );
 
@@ -159,14 +159,14 @@ pub fn draw_workspace_tab(
     let mut lx = comp_card.left + 12;
 
     let img_lbl = "+ Gambar";
-    let img_w = measure_button_width(hdc, theme.font_ui_small_bold, img_lbl, 10);
+    let img_w = measure_button_width(hdc, theme.font_ui_small, img_lbl, 10);
     draw_button(
         hdc,
         RECT { left: lx, top: bar_y, right: lx + img_w, bottom: bar_y + bar_h },
         img_lbl,
-        theme.brush_blue,
-        theme.brush_black,
-        colors::TEXT_DARK,
+        theme.brush_sky_bg,
+        theme.brush_sky_border,
+        colors::ACCENT_BLUE,
         theme,
         HitAction::ImportImage,
         state.hovered_action.as_ref(),
@@ -179,14 +179,14 @@ pub fn draw_workspace_tab(
     } else {
         "🧠 Thinking: OFF"
     };
-    let think_w = measure_button_width(hdc, theme.font_ui_small_bold, think_lbl, 10);
+    let think_w = measure_button_width(hdc, theme.font_ui_small, think_lbl, 10);
     draw_button(
         hdc,
         RECT { left: lx, top: bar_y, right: lx + think_w, bottom: bar_y + bar_h },
         think_lbl,
-        if state.thinking_enabled { theme.brush_violet } else { theme.brush_card },
-        if state.thinking_enabled { theme.brush_black } else { theme.brush_border },
-        if state.thinking_enabled { colors::TEXT_WHITE } else { colors::TEXT_SECONDARY },
+        if state.thinking_enabled { theme.brush_violet_bg } else { theme.brush_button },
+        if state.thinking_enabled { theme.brush_violet_border } else { theme.brush_border },
+        if state.thinking_enabled { colors::ACCENT_VIOLET } else { colors::TEXT_SECONDARY },
         theme,
         HitAction::ToggleThinkingEnabled,
         state.hovered_action.as_ref(),
@@ -198,14 +198,14 @@ pub fn draw_workspace_tab(
         PaceMode::Fast => "Mode: Fast",
         PaceMode::Deep => "Mode: Deep",
     };
-    let pace_w = measure_button_width(hdc, theme.font_ui_small_bold, pace_lbl, 10);
+    let pace_w = measure_button_width(hdc, theme.font_ui_small, pace_lbl, 10);
     draw_button(
         hdc,
         RECT { left: lx, top: bar_y, right: lx + pace_w, bottom: bar_y + bar_h },
         pace_lbl,
-        theme.brush_card,
-        theme.brush_blue,
-        colors::ACCENT_BLUE,
+        theme.brush_button,
+        theme.brush_border,
+        colors::TEXT_PRIMARY,
         theme,
         HitAction::TogglePaceMode,
         state.hovered_action.as_ref(),
@@ -214,14 +214,14 @@ pub fn draw_workspace_tab(
     lx += pace_w + 8;
 
     let undo_lbl = "↩ Undo";
-    let undo_w = measure_button_width(hdc, theme.font_ui_small_bold, undo_lbl, 10);
+    let undo_w = measure_button_width(hdc, theme.font_ui_small, undo_lbl, 10);
     draw_button(
         hdc,
         RECT { left: lx, top: bar_y, right: lx + undo_w, bottom: bar_y + bar_h },
         undo_lbl,
-        theme.brush_coral,
-        theme.brush_black,
-        colors::TEXT_DARK,
+        theme.brush_rose_bg,
+        theme.brush_rose_border,
+        colors::ACCENT_RED,
         theme,
         HitAction::UndoTurn,
         state.hovered_action.as_ref(),
@@ -231,14 +231,14 @@ pub fn draw_workspace_tab(
 
     // Session Manager Popover Trigger & New Session Button
     let sess_lbl = format!("💬 Sesi ({}) ▾", state.sessions.len());
-    let sess_w = measure_button_width(hdc, theme.font_ui_small_bold, &sess_lbl, 10);
+    let sess_w = measure_button_width(hdc, theme.font_ui_small, &sess_lbl, 10);
     draw_button(
         hdc,
         RECT { left: lx, top: bar_y, right: lx + sess_w, bottom: bar_y + bar_h },
         &sess_lbl,
-        if state.session_panel_open { theme.brush_violet } else { theme.brush_card },
-        if state.session_panel_open { theme.brush_black } else { theme.brush_border },
-        if state.session_panel_open { colors::TEXT_WHITE } else { colors::TEXT_PRIMARY },
+        if state.session_panel_open { theme.brush_violet_bg } else { theme.brush_button },
+        if state.session_panel_open { theme.brush_violet_border } else { theme.brush_border },
+        if state.session_panel_open { colors::ACCENT_VIOLET } else { colors::TEXT_PRIMARY },
         theme,
         HitAction::ToggleSessionPanel,
         state.hovered_action.as_ref(),
@@ -247,14 +247,14 @@ pub fn draw_workspace_tab(
     lx += sess_w + 6;
 
     let new_sess_lbl = "+ Sesi Baru";
-    let new_sess_w = measure_button_width(hdc, theme.font_ui_small_bold, new_sess_lbl, 8);
+    let new_sess_w = measure_button_width(hdc, theme.font_ui_small, new_sess_lbl, 8);
     draw_button(
         hdc,
         RECT { left: lx, top: bar_y, right: lx + new_sess_w, bottom: bar_y + bar_h },
         new_sess_lbl,
-        theme.brush_card,
-        theme.brush_lime,
-        colors::ACCENT_LIME,
+        theme.brush_mint_bg,
+        theme.brush_mint_border,
+        colors::ACCENT_GREEN,
         theme,
         HitAction::NewSession,
         state.hovered_action.as_ref(),
@@ -306,14 +306,14 @@ pub fn draw_workspace_tab(
     // Right-aligned context-aware primary controls
     let mut rx = comp_card.right - 12;
     let send_lbl = "Kirim (Enter)";
-    let send_w = measure_button_width(hdc, theme.font_ui_small_bold, send_lbl, 14);
+    let send_w = measure_button_width(hdc, theme.font_ui_small, send_lbl, 14);
     draw_button(
         hdc,
         RECT { left: rx - send_w, top: bar_y, right: rx, bottom: bar_y + bar_h },
         send_lbl,
-        theme.brush_lime,
-        theme.brush_black,
-        colors::TEXT_DARK,
+        theme.brush_indigo,
+        theme.brush_indigo,
+        colors::TEXT_WHITE,
         theme,
         HitAction::SendPrompt,
         state.hovered_action.as_ref(),
@@ -323,14 +323,14 @@ pub fn draw_workspace_tab(
 
     if state.lifecycle == AgentLifecycleState::PausedForBreak {
         let res_lbl = "▶ Resume";
-        let res_w = measure_button_width(hdc, theme.font_ui_small_bold, res_lbl, 10);
+        let res_w = measure_button_width(hdc, theme.font_ui_small, res_lbl, 10);
         draw_button(
             hdc,
             RECT { left: rx - res_w, top: bar_y, right: rx, bottom: bar_y + bar_h },
             res_lbl,
-            theme.brush_lime,
-            theme.brush_black,
-            colors::TEXT_DARK,
+            theme.brush_indigo,
+            theme.brush_indigo,
+            colors::TEXT_WHITE,
             theme,
             HitAction::Resume,
             state.hovered_action.as_ref(),
@@ -339,14 +339,14 @@ pub fn draw_workspace_tab(
         rx -= res_w + 8;
 
         let unl_lbl = "Unload Model";
-        let unl_w = measure_button_width(hdc, theme.font_ui_small_bold, unl_lbl, 10);
+        let unl_w = measure_button_width(hdc, theme.font_ui_small, unl_lbl, 10);
         draw_button(
             hdc,
             RECT { left: rx - unl_w, top: bar_y, right: rx, bottom: bar_y + bar_h },
             unl_lbl,
-            theme.brush_yellow,
-            theme.brush_black,
-            colors::TEXT_DARK,
+            theme.brush_amber_bg,
+            theme.brush_amber_border,
+            colors::ACCENT_YELLOW,
             theme,
             HitAction::UnloadModel,
             state.hovered_action.as_ref(),
@@ -354,14 +354,14 @@ pub fn draw_workspace_tab(
         );
     } else if state.lifecycle != AgentLifecycleState::Idle {
         let pause_lbl = "⏸ Pause / Break";
-        let pause_w = measure_button_width(hdc, theme.font_ui_small_bold, pause_lbl, 10);
+        let pause_w = measure_button_width(hdc, theme.font_ui_small, pause_lbl, 10);
         draw_button(
             hdc,
             RECT { left: rx - pause_w, top: bar_y, right: rx, bottom: bar_y + bar_h },
             pause_lbl,
-            theme.brush_yellow,
-            theme.brush_black,
-            colors::TEXT_DARK,
+            theme.brush_amber_bg,
+            theme.brush_amber_border,
+            colors::ACCENT_YELLOW,
             theme,
             HitAction::PauseBreak,
             state.hovered_action.as_ref(),
@@ -392,7 +392,7 @@ fn draw_session_manager_popover(
         right: comp_card.left + 12 + pop_w,
         bottom: comp_card.top - 6,
     };
-    draw_brutalist_card(hdc, &pop, theme.brush_card, theme.brush_blue, 3, 4, theme);
+    draw_brutalist_card(hdc, &pop, theme.brush_card, theme.brush_border_elevated, 1, 0, theme);
 
     let new_lbl = "+ Sesi Baru";
     let new_w = measure_button_width(hdc, theme.font_ui_small, new_lbl, 10);
@@ -583,7 +583,7 @@ fn draw_model_picker_popover(
         right: comp_card.left + 12 + pop_w,
         bottom: comp_card.top - 6,
     };
-    draw_brutalist_card(hdc, &pop, theme.brush_card, theme.brush_blue, 3, 4, theme);
+    draw_brutalist_card(hdc, &pop, theme.brush_card, theme.brush_border_elevated, 1, 0, theme);
 
     let ref_lbl = if state.models_scanning {
         format!("{} Memindai{}", state.spinner_char(), state.dots())

@@ -7,13 +7,13 @@ use windows::Win32::Graphics::Gdi::{
 use crate::app_state::{ActiveTab, AppState, HitAction, HitTarget};
 use crate::theme::{colors, ThemeResources};
 use crate::widgets::{
-    color_for_health, draw_brutalist_card, draw_button, draw_text_centered, draw_text_line_flags,
+    color_for_health, draw_button, draw_rounded_card, draw_text_centered, draw_text_line_flags,
     fill_rect, measure_button_width,
 };
 
 pub const HEADER_TOTAL_HEIGHT: i32 = 46;
 
-/// Draw bold Neo-Brutalist top bar: 4 colorful solid active tabs + Cyber Cyan workspace pill + telemetry micro-pill.
+/// Draw calm Raycast/Linear top bar: 8px rounded pill tabs + soft Sky workspace pill + 1px rounded telemetry pill.
 pub fn draw_header(
     hdc: HDC,
     width: i32,
@@ -30,47 +30,46 @@ pub fn draw_header(
     fill_rect(hdc, &header_rect, theme.brush_card);
 
     let tabs = [
-        (ActiveTab::Workspace, "Workspace", theme.brush_lime, colors::TEXT_DARK),
-        (ActiveTab::Training, "Models & Training", theme.brush_violet, colors::TEXT_WHITE),
-        (ActiveTab::Monitor, "Monitor", theme.brush_blue, colors::TEXT_DARK),
-        (ActiveTab::RulesSkills, "Skills & Info", theme.brush_yellow, colors::TEXT_DARK),
+        (ActiveTab::Workspace, "Workspace", theme.brush_sky_border),
+        (ActiveTab::Training, "Models & Training", theme.brush_violet_border),
+        (ActiveTab::Monitor, "Monitor", theme.brush_mint_border),
+        (ActiveTab::RulesSkills, "Skills & Info", theme.brush_amber_border),
     ];
 
     let mut x = 12;
-    for (tab, label, active_bg, active_fg) in tabs {
-        let w = measure_button_width(hdc, theme.font_ui_small_bold, label, 12);
+    for (tab, label, active_border) in tabs {
+        let w = measure_button_width(hdc, theme.font_ui_small, label, 12);
         let rect = RECT {
             left: x,
-            top: 7,
+            top: 8,
             right: x + w,
-            bottom: HEADER_TOTAL_HEIGHT - 10,
+            bottom: HEADER_TOTAL_HEIGHT - 8,
         };
         let active = state.active_tab == tab;
         if active {
-            draw_brutalist_card(
+            draw_rounded_card(
                 hdc,
                 &rect,
-                active_bg,
-                theme.brush_black,
-                2,
-                3,
+                theme.brush_tab_active,
+                active_border,
+                8,
                 theme,
             );
-            draw_text_centered(hdc, &rect, label, theme.font_ui_small_bold, active_fg);
+            draw_text_centered(hdc, &rect, label, theme.font_ui_small, colors::TEXT_WHITE);
             hits.push(HitTarget {
                 rect,
                 action: HitAction::SelectTab(tab),
             });
         } else {
             let is_hov = state.hovered_action.as_ref() == Some(&HitAction::SelectTab(tab));
-            let bg = if is_hov { theme.brush_button_hover } else { theme.brush_button };
-            let border = if is_hov { theme.brush_blue } else { theme.brush_border };
-            draw_brutalist_card(hdc, &rect, bg, border, 2, 0, theme);
+            let bg = if is_hov { theme.brush_button_hover } else { theme.brush_card };
+            let border = if is_hov { theme.brush_border_elevated } else { theme.brush_card };
+            draw_rounded_card(hdc, &rect, bg, border, 8, theme);
             draw_text_centered(
                 hdc,
                 &rect,
                 label,
-                theme.font_ui_small_bold,
+                theme.font_ui_small,
                 if is_hov { colors::TEXT_PRIMARY } else { colors::TEXT_SECONDARY },
             );
             hits.push(HitTarget {
@@ -78,36 +77,36 @@ pub fn draw_header(
                 action: HitAction::SelectTab(tab),
             });
         }
-        x += w + 8;
+        x += w + 6;
     }
 
-    // Workspace folder switcher pill (Cyber Cyan solid Neo-Brutalist pill)
+    // Workspace folder switcher pill (soft Sky tinted rounded pill)
     let folder_name = state
         .workspace_path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("workspace");
     let ws_label = format!("📁 {folder_name} ▾");
-    let ws_w = measure_button_width(hdc, theme.font_ui_small_bold, &ws_label, 12).min(185);
+    let ws_w = measure_button_width(hdc, theme.font_ui_small, &ws_label, 12).min(185);
     let ws_rect = RECT {
         left: x + 4,
-        top: 7,
+        top: 8,
         right: x + 4 + ws_w,
-        bottom: HEADER_TOTAL_HEIGHT - 10,
+        bottom: HEADER_TOTAL_HEIGHT - 8,
     };
     draw_button(
         hdc,
         ws_rect,
         &ws_label,
-        theme.brush_blue,
-        theme.brush_black,
-        colors::TEXT_DARK,
+        theme.brush_sky_bg,
+        theme.brush_sky_border,
+        colors::ACCENT_BLUE,
         theme,
         HitAction::PickWorkspaceFolder,
         state.hovered_action.as_ref(),
         hits,
     );
-    let left_used = ws_rect.right + 14;
+    let left_used = ws_rect.right + 12;
 
     // Compact right-aligned status pill with DT_RIGHT | DT_END_ELLIPSIS
     let health_label = match state.hardware.health_level {
@@ -144,26 +143,25 @@ pub fn draw_header(
     );
 
     let right_edge = (width - 12).max(left_used + 40);
-    let pill_w = measure_button_width(hdc, theme.font_ui_small_bold, &status_text, 10)
+    let pill_w = measure_button_width(hdc, theme.font_ui_small, &status_text, 10)
         .min((right_edge - left_used).max(40));
     let pill_rect = RECT {
         left: (right_edge - pill_w).max(left_used),
-        top: 7,
+        top: 8,
         right: right_edge,
-        bottom: HEADER_TOTAL_HEIGHT - 10,
+        bottom: HEADER_TOTAL_HEIGHT - 8,
     };
     let pill_border = match state.hardware.health_level {
-        HealthLevel::Normal => theme.brush_lime,
-        HealthLevel::Advisory => theme.brush_yellow,
-        HealthLevel::BreakRecommended => theme.brush_red,
+        HealthLevel::Normal => theme.brush_mint_border,
+        HealthLevel::Advisory => theme.brush_amber_border,
+        HealthLevel::BreakRecommended => theme.brush_rose_border,
     };
-    draw_brutalist_card(
+    draw_rounded_card(
         hdc,
         &pill_rect,
         theme.brush_bg,
         pill_border,
-        2,
-        0,
+        8,
         theme,
     );
     let status_text_rect = RECT {
@@ -176,16 +174,16 @@ pub fn draw_header(
         hdc,
         &status_text_rect,
         &status_text,
-        theme.font_ui_small_bold,
+        theme.font_ui_small,
         health_color,
         DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
     );
 
     let div = RECT {
         left: 0,
-        top: HEADER_TOTAL_HEIGHT - 2,
+        top: HEADER_TOTAL_HEIGHT - 1,
         right: width,
         bottom: HEADER_TOTAL_HEIGHT,
     };
-    fill_rect(hdc, &div, theme.brush_black);
+    fill_rect(hdc, &div, theme.brush_border);
 }

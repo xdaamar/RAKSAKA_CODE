@@ -4,9 +4,9 @@ pub mod status_strip;
 
 use windows::Win32::Foundation::{COLORREF, RECT, SIZE};
 use windows::Win32::Graphics::Gdi::{
-    DrawTextW, FillRect, FrameRect, GetTextExtentPoint32W, SelectObject, SetBkMode, SetTextColor,
-    DT_CALCRECT, DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK,
-    HBRUSH, HDC, HFONT, TRANSPARENT,
+    DrawTextW, FillRect, FrameRect, GetTextExtentPoint32W, RoundRect, SelectObject, SetBkMode,
+    SetTextColor, DT_CALCRECT, DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
+    DT_WORDBREAK, HBRUSH, HDC, HFONT, TRANSPARENT,
 };
 
 use crate::app_state::{HitAction, HitTarget};
@@ -25,49 +25,45 @@ pub fn draw_card(hdc: HDC, rect: &RECT, fill: HBRUSH, border: HBRUSH) {
     }
 }
 
-/// Pure-GDI Dark Neo-Brutalist card with optional hard offset shadow and crisp 1px/2px border.
+/// Pure-GDI smooth rounded rectangle with 1px hairline border (0px shadow, zero extra RAM).
+pub fn draw_rounded_card(
+    hdc: HDC,
+    rect: &RECT,
+    bg: HBRUSH,
+    border: HBRUSH,
+    radius_px: i32,
+    theme: &ThemeResources,
+) {
+    unsafe {
+        let pen = theme.pen_for_brush(border);
+        let old_brush = SelectObject(hdc, bg);
+        let old_pen = SelectObject(hdc, pen);
+        let diameter = (radius_px * 2).max(2);
+        let _ = RoundRect(
+            hdc,
+            rect.left,
+            rect.top,
+            rect.right,
+            rect.bottom,
+            diameter,
+            diameter,
+        );
+        SelectObject(hdc, old_pen);
+        SelectObject(hdc, old_brush);
+    }
+}
+
+/// Smooth 10px-rounded card with 1px hairline border (no harsh offset shadows).
 pub fn draw_brutalist_card(
     hdc: HDC,
     rect: &RECT,
     bg: HBRUSH,
     border: HBRUSH,
-    border_px: i32,
-    shadow_px: i32,
+    _border_px: i32,
+    _shadow_px: i32,
     theme: &ThemeResources,
 ) {
-    unsafe {
-        if shadow_px > 0 {
-            let shadow = RECT {
-                left: rect.left + shadow_px,
-                top: rect.top + shadow_px,
-                right: rect.right + shadow_px,
-                bottom: rect.bottom + shadow_px,
-            };
-            let _ = FillRect(hdc, &shadow, theme.brush_shadow);
-        }
-        let _ = FillRect(hdc, rect, bg);
-        if border_px >= 1 {
-            let _ = FrameRect(hdc, rect, border);
-        }
-        if border_px >= 2 && rect.right - rect.left > 2 && rect.bottom - rect.top > 2 {
-            let inner = RECT {
-                left: rect.left + 1,
-                top: rect.top + 1,
-                right: rect.right - 1,
-                bottom: rect.bottom - 1,
-            };
-            let _ = FrameRect(hdc, &inner, border);
-        }
-        if border_px >= 3 && rect.right - rect.left > 4 && rect.bottom - rect.top > 4 {
-            let inner2 = RECT {
-                left: rect.left + 2,
-                top: rect.top + 2,
-                right: rect.right - 2,
-                bottom: rect.bottom - 2,
-            };
-            let _ = FrameRect(hdc, &inner2, border);
-        }
-    }
+    draw_rounded_card(hdc, rect, bg, border, 10, theme);
 }
 
 /// Measure exact pixel width of a button label using `GetTextExtentPoint32W` + horizontal padding.
@@ -217,6 +213,8 @@ pub fn draw_button(
         || bg_brush == theme.brush_button;
     let fill = if is_hovered && is_neutral {
         theme.brush_button_hover
+    } else if is_hovered && bg_brush == theme.brush_indigo {
+        theme.brush_indigo_hover
     } else if is_neutral {
         theme.brush_button
     } else {
@@ -227,45 +225,25 @@ pub fn draw_button(
     } else {
         border_brush
     };
-    let (draw_rect, shadow_px) = if is_hovered {
-        (
-            RECT {
-                left: rect.left + 2,
-                top: rect.top + 2,
-                right: rect.right + 2,
-                bottom: rect.bottom + 2,
-            },
-            2,
-        )
-    } else {
-        (rect, 4)
-    };
-    draw_brutalist_card(hdc, &draw_rect, fill, border, 2, shadow_px, theme);
-    draw_text_centered(
-        hdc,
-        &draw_rect,
-        label,
-        theme.font_ui_small_bold,
-        text_color,
-    );
+    draw_rounded_card(hdc, &rect, fill, border, 8, theme);
+    draw_text_centered(hdc, &rect, label, theme.font_ui_small, text_color);
     hits.push(HitTarget { rect, action });
 }
 
-/// Non-interactive dimmed button (flat #1D2230, 0px shadow, no HitTarget).
+/// Non-interactive dimmed button (8px rounded, 1px hairline border, no HitTarget).
 pub fn draw_disabled_button(hdc: HDC, rect: RECT, label: &str, theme: &ThemeResources) {
-    draw_brutalist_card(
+    draw_rounded_card(
         hdc,
         &rect,
         theme.brush_disabled,
         theme.brush_border_disabled,
-        1,
-        0,
+        8,
         theme,
     );
     draw_text_centered(hdc, &rect, label, theme.font_ui_small, colors::TEXT_DISABLED);
 }
 
-/// Solid colorful Neo-Brutalist badge (2px crisp border, 0px shadow, no HitTarget).
+/// Calm 6px-rounded pastel badge (1px hairline border, 0px shadow, no HitTarget).
 pub fn draw_solid_badge(
     hdc: HDC,
     rect: RECT,
@@ -275,11 +253,11 @@ pub fn draw_solid_badge(
     text_color: COLORREF,
     theme: &ThemeResources,
 ) {
-    draw_brutalist_card(hdc, &rect, bg_brush, border_brush, 2, 0, theme);
-    draw_text_centered(hdc, &rect, label, theme.font_ui_small_bold, text_color);
+    draw_rounded_card(hdc, &rect, bg_brush, border_brush, 6, theme);
+    draw_text_centered(hdc, &rect, label, theme.font_ui_small, text_color);
 }
 
-/// Flat non-clickable status badge (no raised button border, no HitTarget).
+/// Flat non-clickable 6px-rounded status badge (no HitTarget).
 pub fn draw_status_badge(
     hdc: HDC,
     rect: RECT,
@@ -287,16 +265,8 @@ pub fn draw_status_badge(
     text_color: COLORREF,
     theme: &ThemeResources,
 ) {
-    draw_brutalist_card(
-        hdc,
-        &rect,
-        theme.brush_badge,
-        theme.brush_border,
-        2,
-        0,
-        theme,
-    );
-    draw_text_centered(hdc, &rect, label, theme.font_ui_small_bold, text_color);
+    draw_rounded_card(hdc, &rect, theme.brush_badge, theme.brush_border, 6, theme);
+    draw_text_centered(hdc, &rect, label, theme.font_ui_small, text_color);
 }
 
 pub fn color_for_health(level: raksaka_core::events::HealthLevel) -> COLORREF {

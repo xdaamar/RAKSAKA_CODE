@@ -70,12 +70,12 @@ pub fn draw_monitor_tab(
             ),
         }
     };
-    draw_brutalist_card(hdc, &banner_rect, theme.brush_card, guard_border, 3, 4, theme);
+    draw_brutalist_card(hdc, &banner_rect, theme.brush_card, guard_border, 1, 0, theme);
 
     let pause_lbl = "⏸ Pause & Break";
-    let pause_w = measure_button_width(hdc, theme.font_ui_small_bold, pause_lbl, 10);
+    let pause_w = measure_button_width(hdc, theme.font_ui_small, pause_lbl, 10);
     let unload_lbl = "🧊 Unload Model";
-    let unload_w = measure_button_width(hdc, theme.font_ui_small_bold, unload_lbl, 10);
+    let unload_w = measure_button_width(hdc, theme.font_ui_small, unload_lbl, 10);
 
     let text_right = banner_rect.right - pause_w - unload_w - 30;
     let title_color = if state.hardware.is_llm_busy {
@@ -127,9 +127,9 @@ pub fn draw_monitor_tab(
             hdc,
             pause_rect,
             pause_lbl,
-            theme.brush_yellow,
-            theme.brush_black,
-            colors::TEXT_DARK,
+            theme.brush_amber_bg,
+            theme.brush_amber_border,
+            colors::ACCENT_YELLOW,
             theme,
             HitAction::PauseBreak,
             state.hovered_action.as_ref(),
@@ -145,9 +145,9 @@ pub fn draw_monitor_tab(
             bottom: banner_rect.bottom - 9,
         },
         unload_lbl,
-        theme.brush_red,
-        theme.brush_black,
-        colors::TEXT_WHITE,
+        theme.brush_rose_bg,
+        theme.brush_rose_border,
+        colors::ACCENT_RED,
         theme,
         HitAction::UnloadModel,
         state.hovered_action.as_ref(),
@@ -279,7 +279,7 @@ pub fn draw_monitor_tab(
         right: right_x + half_rw,
         bottom: badge_y + badge_h,
     };
-    draw_brutalist_card(hdc, &rss_rect, theme.brush_card, theme.brush_blue, 2, 3, theme);
+    draw_brutalist_card(hdc, &rss_rect, theme.brush_card, theme.brush_sky_border, 1, 0, theme);
     draw_text_line(
         hdc,
         &RECT { left: rss_rect.left + 8, top: rss_rect.top, right: rss_rect.right - 6, bottom: rss_rect.bottom },
@@ -295,13 +295,13 @@ pub fn draw_monitor_tab(
         right: right_x + right_w,
         bottom: badge_y + badge_h,
     };
-    draw_brutalist_card(hdc, &tps_rect, theme.brush_card, theme.brush_lime, 2, 3, theme);
+    draw_brutalist_card(hdc, &tps_rect, theme.brush_card, theme.brush_mint_border, 1, 0, theme);
     draw_text_line(
         hdc,
         &RECT { left: tps_rect.left + 8, top: tps_rect.top, right: tps_rect.right - 6, bottom: tps_rect.bottom },
         &format!("SPEED: {:.1} t/s", hw.tokens_per_sec),
         theme.font_code,
-        colors::ACCENT_LIME,
+        colors::ACCENT_GREEN,
         true,
     );
 
@@ -313,7 +313,7 @@ pub fn draw_monitor_tab(
         right: width - pad,
         bottom: (height - 12).max(log_top + 80),
     };
-    draw_brutalist_card(hdc, &log_rect, theme.brush_code, theme.brush_border, 3, 4, theme);
+    draw_brutalist_card(hdc, &log_rect, theme.brush_code, theme.brush_border, 1, 0, theme);
 
     let filters = [
         (LogFilter::All, "All"),
@@ -325,15 +325,15 @@ pub fn draw_monitor_tab(
     let mut fx = log_rect.left + 10;
     let fy = log_rect.top + 6;
     for (f, lbl) in filters {
-        let fw = measure_button_width(hdc, theme.font_ui_small_bold, lbl, 10);
+        let fw = measure_button_width(hdc, theme.font_ui_small, lbl, 10);
         let active = state.log_filter == f;
         draw_button(
             hdc,
             RECT { left: fx, top: fy, right: fx + fw, bottom: fy + 24 },
             lbl,
-            if active { theme.brush_blue } else { theme.brush_card },
-            if active { theme.brush_black } else { theme.brush_border },
-            if active { colors::TEXT_DARK } else { colors::TEXT_SECONDARY },
+            if active { theme.brush_sky_bg } else { theme.brush_button },
+            if active { theme.brush_sky_border } else { theme.brush_border },
+            if active { colors::ACCENT_BLUE } else { colors::TEXT_SECONDARY },
             theme,
             HitAction::SetLogFilter(f),
             state.hovered_action.as_ref(),

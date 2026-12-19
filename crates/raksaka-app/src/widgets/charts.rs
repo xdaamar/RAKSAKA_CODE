@@ -18,7 +18,7 @@ pub fn draw_btop_segmented_bar(
     ratio: f32,
     theme: &ThemeResources,
 ) {
-    draw_brutalist_card(hdc, &rect, theme.brush_bg, theme.brush_border, 2, 3, theme);
+    crate::widgets::draw_rounded_card(hdc, &rect, theme.brush_bg, theme.brush_border, 8, theme);
 
     let clamped = ratio.clamp(0.0, 1.0);
     let inner_total_w = (rect.right - rect.left - 16).max(60);
@@ -87,11 +87,11 @@ pub fn draw_btop_segmented_bar(
         };
         let seg_ratio = (i + 1) as f32 / segments as f32;
         let brush = if seg_ratio >= 0.85 {
-            theme.brush_coral
+            theme.brush_red
         } else if seg_ratio >= 0.65 {
             theme.brush_yellow
         } else if seg_ratio >= 0.35 {
-            theme.brush_lime
+            theme.brush_green
         } else {
             theme.brush_blue
         };

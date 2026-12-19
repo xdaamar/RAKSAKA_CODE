@@ -24,32 +24,46 @@ pub const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
 pub mod colors {
     use super::{rgb, COLORREF};
 
-    pub const BG_PRIMARY: COLORREF = rgb(0x0D, 0x0F, 0x14); // #0D0F14
-    pub const BG_CARD: COLORREF = rgb(0x16, 0x1A, 0x23); // #161A23
-    pub const BG_COMPOSER: COLORREF = rgb(0x16, 0x1B, 0x26); // #161B26
-    pub const BG_USER_BUBBLE: COLORREF = rgb(0x19, 0x21, 0x30);
-    pub const BG_BUTTON: COLORREF = rgb(0x1D, 0x22, 0x30); // #1D2230
-    pub const BG_BUTTON_HOVER: COLORREF = rgb(0x2A, 0x32, 0x45); // #2A3245
-    pub const BG_DISABLED: COLORREF = rgb(0x1D, 0x22, 0x30); // #1D2230
-    pub const BG_BADGE: COLORREF = rgb(0x14, 0x18, 0x21); // #141821
-    pub const BG_SHADOW: COLORREF = rgb(0x00, 0x00, 0x00); // #000000 (Pure Black Hard Shadow)
-    pub const BORDER: COLORREF = rgb(0x2E, 0x37, 0x48); // #2E3748
-    pub const BORDER_DARK: COLORREF = rgb(0x09, 0x09, 0x0B); // #09090B (Jet Black Border)
-    pub const BORDER_DISABLED: COLORREF = rgb(0x26, 0x2C, 0x3D); // #262C3D
-    pub const TEXT_PRIMARY: COLORREF = rgb(0xE6, 0xEA, 0xF0); // #E6EAF0
-    pub const TEXT_SECONDARY: COLORREF = rgb(0x94, 0xA3, 0xB8); // #94A3B8
-    pub const TEXT_DISABLED: COLORREF = rgb(0x52, 0x5A, 0x65); // #525A65
-    pub const TEXT_DARK: COLORREF = rgb(0x09, 0x09, 0x0B); // #09090B (Jet Black on vibrant fills)
-    pub const TEXT_WHITE: COLORREF = rgb(0xFF, 0xFF, 0xFF); // #FFFFFF (Crisp White on violet/red)
-    pub const BG_CODE: COLORREF = rgb(0x09, 0x0B, 0x0F); // #090B0F
-    pub const ACCENT_LIME: COLORREF = rgb(0xA3, 0xE6, 0x35); // #A3E635 (Acid Lime)
-    pub const ACCENT_GREEN: COLORREF = rgb(0x22, 0xC5, 0x5E); // #22C55E (Acid Emerald)
-    pub const ACCENT_YELLOW: COLORREF = rgb(0xFA, 0xCC, 0x15); // #FACC15 (Vibrant Yellow)
-    pub const ACCENT_RED: COLORREF = rgb(0xF4, 0x3F, 0x5E); // #F43F5E (Hot Coral/Red)
-    pub const ACCENT_CORAL: COLORREF = rgb(0xFB, 0x71, 0x85); // #FB7185 (Hot Coral)
-    pub const ACCENT_BLUE: COLORREF = rgb(0x38, 0xBD, 0xF8); // #38BDF8 (Cyber Cyan)
-    pub const ACCENT_VIOLET: COLORREF = rgb(0xA8, 0x55, 0xF7); // #A855F7 (Electric Violet)
+    pub const BG_PRIMARY: COLORREF = rgb(0x0F, 0x11, 0x17); // #0F1117 (Calm Canvas)
+    pub const BG_CARD: COLORREF = rgb(0x16, 0x19, 0x22); // #161922 (Card Surface)
+    pub const BG_COMPOSER: COLORREF = rgb(0x16, 0x19, 0x22); // #161922 (Composer Surface)
+    pub const BG_USER_BUBBLE: COLORREF = rgb(0x19, 0x1E, 0x2B); // #191E2B
+    pub const BG_BUTTON: COLORREF = rgb(0x1D, 0x21, 0x30); // #1D2130 (Elevated Surface)
+    pub const BG_BUTTON_HOVER: COLORREF = rgb(0x26, 0x2C, 0x3F); // #262C3F (Hover Surface)
+    pub const BG_DISABLED: COLORREF = rgb(0x13, 0x16, 0x1F); // #13161F
+    pub const BG_BADGE: COLORREF = rgb(0x1D, 0x21, 0x30); // #1D2130
+    pub const BG_SHADOW: COLORREF = rgb(0x0F, 0x11, 0x17); // Unused (0px shadow)
+    pub const BORDER: COLORREF = rgb(0x27, 0x2D, 0x3F); // #272D3F (1px Hairline Border)
+    pub const BORDER_ELEVATED: COLORREF = rgb(0x2E, 0x36, 0x4D); // #2E364D
+    pub const BORDER_DISABLED: COLORREF = rgb(0x20, 0x25, 0x35); // #202535
+    pub const TEXT_PRIMARY: COLORREF = rgb(0xE8, 0xEC, 0xF4); // #E8ECF4 (Crisp Off-White)
+    pub const TEXT_SECONDARY: COLORREF = rgb(0x94, 0xA3, 0xB8); // #94A3B8 (Calm Slate)
+    pub const TEXT_DISABLED: COLORREF = rgb(0x5E, 0x68, 0x80); // #5E6880 (Muted)
+    pub const TEXT_WHITE: COLORREF = rgb(0xF8, 0xFA, 0xFC); // #F8FAFC (On Indigo CTA)
+    pub const BG_CODE: COLORREF = rgb(0x0B, 0x0D, 0x13); // #0B0D13
+
+    // Calm Tastefully Colorful Accents
+    pub const ACCENT_INDIGO: COLORREF = rgb(0x4F, 0x46, 0xE5); // #4F46E5 (Primary CTA)
+    pub const ACCENT_INDIGO_HOVER: COLORREF = rgb(0x63, 0x66, 0xF1); // #6366F1 (Primary CTA Hover)
+    pub const ACCENT_BLUE: COLORREF = rgb(0x60, 0xA5, 0xFA); // #60A5FA (Soft Sky)
+    pub const ACCENT_GREEN: COLORREF = rgb(0x34, 0xD3, 0x99); // #34D399 (Soft Mint/Emerald)
+    pub const ACCENT_VIOLET: COLORREF = rgb(0xA7, 0x8B, 0xFA); // #A78BFA (Soft Lavender)
+    pub const ACCENT_YELLOW: COLORREF = rgb(0xFB, 0xBF, 0x24); // #FBBF24 (Warm Amber)
+    pub const ACCENT_RED: COLORREF = rgb(0xFB, 0x71, 0x85); // #FB7185 (Soft Rose)
     pub const INLINE_CODE: COLORREF = rgb(0x7D, 0xD3, 0xFC); // #7DD3FC
+
+    // Soft Tinted Surfaces & Borders
+    pub const TINT_TAB_BG: COLORREF = rgb(0x1D, 0x25, 0x3B); // #1D253B (Active Tab)
+    pub const TINT_SKY_BG: COLORREF = rgb(0x16, 0x22, 0x35); // #162235
+    pub const TINT_SKY_BORDER: COLORREF = rgb(0x28, 0x42, 0x6B); // #28426B
+    pub const TINT_MINT_BG: COLORREF = rgb(0x13, 0x26, 0x21); // #132621
+    pub const TINT_MINT_BORDER: COLORREF = rgb(0x1F, 0x4A, 0x3E); // #1F4A3E
+    pub const TINT_VIOLET_BG: COLORREF = rgb(0x20, 0x1B, 0x33); // #201B33
+    pub const TINT_VIOLET_BORDER: COLORREF = rgb(0x3B, 0x31, 0x66); // #3B3166
+    pub const TINT_AMBER_BG: COLORREF = rgb(0x26, 0x20, 0x15); // #262015
+    pub const TINT_AMBER_BORDER: COLORREF = rgb(0x4D, 0x3D, 0x1E); // #4D3D1E
+    pub const TINT_ROSE_BG: COLORREF = rgb(0x2A, 0x17, 0x1E); // #2A171E
+    pub const TINT_ROSE_BORDER: COLORREF = rgb(0x54, 0x29, 0x38); // #542938
 }
 
 /// Pre-decoded 32bpp premultiplied-alpha DIB for Win32 `AlphaBlend`.
@@ -164,17 +178,36 @@ pub struct ThemeResources {
     pub brush_shadow: HBRUSH,
     pub brush_code: HBRUSH,
     pub brush_border: HBRUSH,
-    pub brush_black: HBRUSH,
+    pub brush_border_elevated: HBRUSH,
     pub brush_border_disabled: HBRUSH,
-    pub brush_lime: HBRUSH,
+    pub brush_indigo: HBRUSH,
+    pub brush_indigo_hover: HBRUSH,
+    pub brush_tab_active: HBRUSH,
+    pub brush_sky_bg: HBRUSH,
+    pub brush_sky_border: HBRUSH,
+    pub brush_mint_bg: HBRUSH,
+    pub brush_mint_border: HBRUSH,
+    pub brush_violet_bg: HBRUSH,
+    pub brush_violet_border: HBRUSH,
+    pub brush_amber_bg: HBRUSH,
+    pub brush_amber_border: HBRUSH,
+    pub brush_rose_bg: HBRUSH,
+    pub brush_rose_border: HBRUSH,
     pub brush_green: HBRUSH,
     pub brush_yellow: HBRUSH,
     pub brush_red: HBRUSH,
-    pub brush_coral: HBRUSH,
     pub brush_blue: HBRUSH,
     pub brush_violet: HBRUSH,
 
     pub pen_border: HPEN,
+    pub pen_border_elevated: HPEN,
+    pub pen_border_disabled: HPEN,
+    pub pen_indigo: HPEN,
+    pub pen_sky_border: HPEN,
+    pub pen_mint_border: HPEN,
+    pub pen_violet_border: HPEN,
+    pub pen_amber_border: HPEN,
+    pub pen_rose_border: HPEN,
     pub pen_green: HPEN,
     pub pen_yellow: HPEN,
     pub pen_red: HPEN,
@@ -261,17 +294,36 @@ impl ThemeResources {
                 brush_shadow: CreateSolidBrush(colors::BG_SHADOW),
                 brush_code: CreateSolidBrush(colors::BG_CODE),
                 brush_border: CreateSolidBrush(colors::BORDER),
-                brush_black: CreateSolidBrush(colors::BORDER_DARK),
+                brush_border_elevated: CreateSolidBrush(colors::BORDER_ELEVATED),
                 brush_border_disabled: CreateSolidBrush(colors::BORDER_DISABLED),
-                brush_lime: CreateSolidBrush(colors::ACCENT_LIME),
+                brush_indigo: CreateSolidBrush(colors::ACCENT_INDIGO),
+                brush_indigo_hover: CreateSolidBrush(colors::ACCENT_INDIGO_HOVER),
+                brush_tab_active: CreateSolidBrush(colors::TINT_TAB_BG),
+                brush_sky_bg: CreateSolidBrush(colors::TINT_SKY_BG),
+                brush_sky_border: CreateSolidBrush(colors::TINT_SKY_BORDER),
+                brush_mint_bg: CreateSolidBrush(colors::TINT_MINT_BG),
+                brush_mint_border: CreateSolidBrush(colors::TINT_MINT_BORDER),
+                brush_violet_bg: CreateSolidBrush(colors::TINT_VIOLET_BG),
+                brush_violet_border: CreateSolidBrush(colors::TINT_VIOLET_BORDER),
+                brush_amber_bg: CreateSolidBrush(colors::TINT_AMBER_BG),
+                brush_amber_border: CreateSolidBrush(colors::TINT_AMBER_BORDER),
+                brush_rose_bg: CreateSolidBrush(colors::TINT_ROSE_BG),
+                brush_rose_border: CreateSolidBrush(colors::TINT_ROSE_BORDER),
                 brush_green: CreateSolidBrush(colors::ACCENT_GREEN),
                 brush_yellow: CreateSolidBrush(colors::ACCENT_YELLOW),
                 brush_red: CreateSolidBrush(colors::ACCENT_RED),
-                brush_coral: CreateSolidBrush(colors::ACCENT_CORAL),
                 brush_blue: CreateSolidBrush(colors::ACCENT_BLUE),
                 brush_violet: CreateSolidBrush(colors::ACCENT_VIOLET),
 
                 pen_border: CreatePen(PS_SOLID, 1, colors::BORDER),
+                pen_border_elevated: CreatePen(PS_SOLID, 1, colors::BORDER_ELEVATED),
+                pen_border_disabled: CreatePen(PS_SOLID, 1, colors::BORDER_DISABLED),
+                pen_indigo: CreatePen(PS_SOLID, 1, colors::ACCENT_INDIGO),
+                pen_sky_border: CreatePen(PS_SOLID, 1, colors::TINT_SKY_BORDER),
+                pen_mint_border: CreatePen(PS_SOLID, 1, colors::TINT_MINT_BORDER),
+                pen_violet_border: CreatePen(PS_SOLID, 1, colors::TINT_VIOLET_BORDER),
+                pen_amber_border: CreatePen(PS_SOLID, 1, colors::TINT_AMBER_BORDER),
+                pen_rose_border: CreatePen(PS_SOLID, 1, colors::TINT_ROSE_BORDER),
                 pen_green: CreatePen(PS_SOLID, 1, colors::ACCENT_GREEN),
                 pen_yellow: CreatePen(PS_SOLID, 1, colors::ACCENT_YELLOW),
                 pen_red: CreatePen(PS_SOLID, 1, colors::ACCENT_RED),
@@ -349,6 +401,36 @@ impl ThemeResources {
         }
     }
 
+    pub fn pen_for_brush(&self, border_brush: HBRUSH) -> HPEN {
+        if border_brush == self.brush_border_elevated {
+            self.pen_border_elevated
+        } else if border_brush == self.brush_border_disabled {
+            self.pen_border_disabled
+        } else if border_brush == self.brush_indigo || border_brush == self.brush_indigo_hover {
+            self.pen_indigo
+        } else if border_brush == self.brush_sky_border {
+            self.pen_sky_border
+        } else if border_brush == self.brush_mint_border {
+            self.pen_mint_border
+        } else if border_brush == self.brush_violet_border || border_brush == self.brush_violet {
+            self.pen_violet_border
+        } else if border_brush == self.brush_amber_border {
+            self.pen_amber_border
+        } else if border_brush == self.brush_rose_border {
+            self.pen_rose_border
+        } else if border_brush == self.brush_green {
+            self.pen_green
+        } else if border_brush == self.brush_yellow {
+            self.pen_yellow
+        } else if border_brush == self.brush_red {
+            self.pen_red
+        } else if border_brush == self.brush_blue {
+            self.pen_blue
+        } else {
+            self.pen_border
+        }
+    }
+
     pub fn draw_verified_badge(&self, hdc: HDC, x: i32, y: i32, is_trained: bool) -> i32 {
         let opt = if is_trained {
             &self.icon_verified_blue
@@ -384,17 +466,36 @@ impl Drop for ThemeResources {
             let _ = DeleteObject(self.brush_shadow);
             let _ = DeleteObject(self.brush_code);
             let _ = DeleteObject(self.brush_border);
-            let _ = DeleteObject(self.brush_black);
+            let _ = DeleteObject(self.brush_border_elevated);
             let _ = DeleteObject(self.brush_border_disabled);
-            let _ = DeleteObject(self.brush_lime);
+            let _ = DeleteObject(self.brush_indigo);
+            let _ = DeleteObject(self.brush_indigo_hover);
+            let _ = DeleteObject(self.brush_tab_active);
+            let _ = DeleteObject(self.brush_sky_bg);
+            let _ = DeleteObject(self.brush_sky_border);
+            let _ = DeleteObject(self.brush_mint_bg);
+            let _ = DeleteObject(self.brush_mint_border);
+            let _ = DeleteObject(self.brush_violet_bg);
+            let _ = DeleteObject(self.brush_violet_border);
+            let _ = DeleteObject(self.brush_amber_bg);
+            let _ = DeleteObject(self.brush_amber_border);
+            let _ = DeleteObject(self.brush_rose_bg);
+            let _ = DeleteObject(self.brush_rose_border);
             let _ = DeleteObject(self.brush_green);
             let _ = DeleteObject(self.brush_yellow);
             let _ = DeleteObject(self.brush_red);
-            let _ = DeleteObject(self.brush_coral);
             let _ = DeleteObject(self.brush_blue);
             let _ = DeleteObject(self.brush_violet);
 
             let _ = DeleteObject(self.pen_border);
+            let _ = DeleteObject(self.pen_border_elevated);
+            let _ = DeleteObject(self.pen_border_disabled);
+            let _ = DeleteObject(self.pen_indigo);
+            let _ = DeleteObject(self.pen_sky_border);
+            let _ = DeleteObject(self.pen_mint_border);
+            let _ = DeleteObject(self.pen_violet_border);
+            let _ = DeleteObject(self.pen_amber_border);
+            let _ = DeleteObject(self.pen_rose_border);
             let _ = DeleteObject(self.pen_green);
             let _ = DeleteObject(self.pen_yellow);
             let _ = DeleteObject(self.pen_red);
@@ -434,9 +535,9 @@ mod tests {
 
     #[test]
     fn test_rgb_to_colorref_layout() {
-        assert_eq!(colors::BG_PRIMARY.0, 0x00140F0D);
-        assert_eq!(colors::ACCENT_GREEN.0, 0x005EC522);
-        assert_eq!(colors::ACCENT_RED.0, 0x005E3FF4);
+        assert_eq!(colors::BG_PRIMARY.0, 0x0017110F);
+        assert_eq!(colors::ACCENT_GREEN.0, 0x0099D334);
+        assert_eq!(colors::ACCENT_RED.0, 0x008571FB);
     }
 
     #[test]
