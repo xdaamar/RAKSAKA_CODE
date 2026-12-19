@@ -14,7 +14,8 @@ use windows::Win32::System::ProcessStatus::{
 };
 #[cfg(windows)]
 use windows::Win32::System::SystemInformation::{
-    GetSystemInfo, GlobalMemoryStatusEx, MEMORYSTATUSEX, SYSTEM_INFO,
+    GetLogicalProcessorInformationEx, GetSystemInfo, GlobalMemoryStatusEx, RelationProcessorCore,
+    MEMORYSTATUSEX, SYSTEM_INFO, SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
 };
 #[cfg(windows)]
 use windows::Win32::System::Threading::{
@@ -196,6 +197,64 @@ impl WinTelemetrySampler {
             current_mhz,
             max_mhz,
         }
+    }
+}
+
+/// Returns the number of physical CPU cores (excluding SMT/Hyper-Threading logical threads),
+/// clamped to `2..=32` (so e.g. Ryzen 5 6600H 6C/12T returns `6`).
+pub fn physical_core_count() -> u32 {
+    #[cfg(windows)]
+    {
+        if let Some(cores) = query_physical_cores_windows() {
+            return cores.clamp(2, 32);
+        }
+    }
+    let logical = std::thread::available_parallelism()
+        .map(|n| n.get() as u32)
+        .unwrap_or(4);
+    (logical / 2).clamp(2, 32)
+}
+
+#[cfg(windows)]
+fn query_physical_cores_windows() -> Option<u32> {
+    let mut len: u32 = 0;
+    // First call retrieves the required buffer size in bytes.
+    let _ = unsafe { GetLogicalProcessorInformationEx(RelationProcessorCore, None, &mut len) };
+    if len == 0 {
+        return None;
+    }
+
+    let mut buf = vec![0u8; len as usize];
+    let ok = unsafe {
+        GetLogicalProcessorInformationEx(
+            RelationProcessorCore,
+            Some(buf.as_mut_ptr().cast::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>()),
+            &mut len,
+        )
+    };
+    if ok.is_err() {
+        return None;
+    }
+
+    let mut cores: u32 = 0;
+    let mut offset: usize = 0;
+    let total = len as usize;
+    while offset + 8 <= total {
+        let relationship = i32::from_le_bytes(buf[offset..offset + 4].try_into().ok()?);
+        let size = u32::from_le_bytes(buf[offset + 4..offset + 8].try_into().ok()?) as usize;
+        if size < 8 || offset + size > total {
+            break;
+        }
+        if relationship == RelationProcessorCore.0 {
+            cores += 1;
+        }
+        offset = offset.saturating_add(size);
+    }
+
+    if cores > 0 {
+        Some(cores)
+    } else {
+        None
     }
 }
 

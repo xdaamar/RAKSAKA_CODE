@@ -17,7 +17,7 @@ pub use thermal::{
     evaluate_load_clock_proxy, parse_lhm_cpu_temp_from_json, tenths_kelvin_to_celsius, TempSource,
     ThermalReading, ThermalSensor,
 };
-pub use win_memory::{CpuClockSnapshot, MemorySnapshot, WinTelemetrySampler};
+pub use win_memory::{physical_core_count, CpuClockSnapshot, MemorySnapshot, WinTelemetrySampler};
 
 #[cfg(test)]
 mod tests {
@@ -33,6 +33,13 @@ mod tests {
         assert_eq!(mem.pagefile_delta_mb, 0, "first sample delta should be 0");
 
         let _cpu = sampler.sample_cpu_and_clock();
+    }
+
+    #[test]
+    fn physical_core_count_is_valid_and_clamped() {
+        let cores = physical_core_count();
+        assert!(cores >= 1, "expected at least 1 physical core, got {cores}");
+        assert!(cores <= 32, "expected physical core count <= 32, got {cores}");
     }
 
     #[test]

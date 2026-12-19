@@ -8,9 +8,9 @@ pub mod router;
 
 pub use baker::{
     calibrate_brain, calibrated_model_slug, compute_rules_sha256, load_builtin_core_prompt,
-    run_training_pipeline, verify_smoke_response, verify_tool_json_response, BakerError,
-    CalibrationConfig, CalibrationReport, SmokeCheckResult, DEFAULT_BAKED_MODEL,
-    DEFAULT_BASE_MODEL,
+    run_training_pipeline, verify_concise_structured_response, verify_smoke_response,
+    verify_tool_json_response, BakerError, CalibrationConfig, CalibrationReport,
+    ProCalibrationProfile, SmokeCheckResult, DEFAULT_BAKED_MODEL, DEFAULT_BASE_MODEL,
 };
 pub use cli_installer::{repair_missing_clis, CliRepairResult};
 pub use cli_probe::{

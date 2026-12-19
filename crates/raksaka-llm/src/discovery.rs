@@ -61,7 +61,7 @@ pub enum RamFitLevel {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct ModelProfile {
     pub supports_think_param: bool,
     pub recommended_num_ctx: u32,
@@ -69,18 +69,35 @@ pub struct ModelProfile {
     pub max_tools_per_turn: usize,
     pub min_free_ram_mb: u64,
     pub is_tight_12b_plus: bool,
+    pub min_p: f32,
+    pub top_p: f32,
+    pub top_k: u32,
+    pub num_batch: u32,
+    pub num_thread: u32,
 }
 
 /// Build runtime parameter recommendations tailored to model architecture and usable system RAM.
+/// Uses a default of 6 physical cores when the caller does not pass `physical_cores`.
 pub fn build_model_profile(
     model_id: &str,
     size_bytes: Option<u64>,
     usable_ram_mb: u64,
 ) -> ModelProfile {
+    build_model_profile_with_cores(model_id, size_bytes, usable_ram_mb, 6)
+}
+
+/// Build runtime parameter recommendations including exact physical CPU core count (`num_thread`).
+pub fn build_model_profile_with_cores(
+    model_id: &str,
+    size_bytes: Option<u64>,
+    usable_ram_mb: u64,
+    physical_cores: u32,
+) -> ModelProfile {
     let lower = model_id.to_ascii_lowercase();
     let supports_think_param =
         lower.contains("qwen3") || lower.contains("deepseek-r1") || lower.contains("qwq");
     let is_tight_12b_plus = size_bytes.unwrap_or(0) >= 6_800_000_000 && usable_ram_mb <= 16_500;
+    let num_thread = physical_cores.clamp(2, 16);
 
     if is_tight_12b_plus {
         ModelProfile {
@@ -90,6 +107,11 @@ pub fn build_model_profile(
             max_tools_per_turn: 4,
             min_free_ram_mb: 8500,
             is_tight_12b_plus: true,
+            min_p: 0.05,
+            top_p: 1.0,
+            top_k: 40,
+            num_batch: 256,
+            num_thread,
         }
     } else {
         ModelProfile {
@@ -99,6 +121,11 @@ pub fn build_model_profile(
             max_tools_per_turn: 6,
             min_free_ram_mb: 6500,
             is_tight_12b_plus: false,
+            min_p: 0.05,
+            top_p: 1.0,
+            top_k: 40,
+            num_batch: 512,
+            num_thread,
         }
     }
 }
@@ -450,11 +477,17 @@ mod tests {
         assert_eq!(gemma.recommended_num_predict, 2048);
         assert_eq!(gemma.max_tools_per_turn, 4);
         assert_eq!(gemma.min_free_ram_mb, 8500);
+        assert_eq!(gemma.num_batch, 256);
+        assert_eq!(gemma.num_thread, 6);
+        assert!((gemma.min_p - 0.05).abs() < f32::EPSILON);
+        assert!((gemma.top_p - 1.0).abs() < f32::EPSILON);
+        assert_eq!(gemma.top_k, 40);
 
-        let qwen = build_model_profile(
+        let qwen = build_model_profile_with_cores(
             "huihui_ai/qwen3.5-abliterated:9b",
             Some(5_800_000_000),
             14_028,
+            8,
         );
         assert!(qwen.supports_think_param);
         assert!(!qwen.is_tight_12b_plus);
@@ -462,6 +495,8 @@ mod tests {
         assert_eq!(qwen.recommended_num_predict, 4096);
         assert_eq!(qwen.max_tools_per_turn, 6);
         assert_eq!(qwen.min_free_ram_mb, 6500);
+        assert_eq!(qwen.num_batch, 512);
+        assert_eq!(qwen.num_thread, 8);
     }
 
     #[test]

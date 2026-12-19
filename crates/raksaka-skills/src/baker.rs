@@ -4,8 +4,8 @@ use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
 use raksaka_llm::{
-    chat_once_openai_compat, repair_tool_json, ChatMessage, ChatOptions, ChatRequest,
-    CreateModelRequest, LlmError, LocalProvider, OllamaClient,
+    build_model_profile_with_cores, chat_once_openai_compat, repair_tool_json, ChatMessage,
+    ChatOptions, ChatRequest, CreateModelRequest, LlmError, LocalProvider, OllamaClient,
 };
 
 pub const DEFAULT_BASE_MODEL: &str = "huihui_ai/qwen3.5-abliterated:9b";
@@ -24,6 +24,70 @@ pub enum BakerError {
     SmokeTestFailed { reason: String },
 }
 
+/// Precision Ollama baking profile derived from `build_model_profile_with_cores`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProCalibrationProfile {
+    pub num_ctx: u32,
+    pub num_predict: i32,
+    pub min_p: f32,
+    pub top_p: f32,
+    pub top_k: u32,
+    pub num_thread: u32,
+    pub num_batch: u32,
+    pub temperature: f32,
+    pub repeat_penalty: f32,
+}
+
+impl ProCalibrationProfile {
+    pub fn from_model(
+        model_id: &str,
+        size_bytes: Option<u64>,
+        usable_ram_mb: u64,
+        physical_cores: u32,
+    ) -> Self {
+        let mp = build_model_profile_with_cores(model_id, size_bytes, usable_ram_mb, physical_cores);
+        Self {
+            num_ctx: mp.recommended_num_ctx,
+            num_predict: mp.recommended_num_predict,
+            min_p: mp.min_p,
+            top_p: mp.top_p,
+            top_k: mp.top_k,
+            num_thread: mp.num_thread,
+            num_batch: mp.num_batch,
+            temperature: 0.25,
+            repeat_penalty: 1.08,
+        }
+    }
+
+    pub fn to_ollama_parameters_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "num_ctx": self.num_ctx,
+            "num_predict": self.num_predict,
+            "min_p": self.min_p,
+            "top_p": self.top_p,
+            "top_k": self.top_k,
+            "num_thread": self.num_thread,
+            "num_batch": self.num_batch,
+            "temperature": self.temperature,
+            "repeat_penalty": self.repeat_penalty,
+        })
+    }
+
+    pub fn to_chat_options(&self, temperature_override: Option<f32>) -> ChatOptions {
+        ChatOptions {
+            num_ctx: Some(self.num_ctx),
+            num_predict: Some(self.num_predict),
+            temperature: Some(temperature_override.unwrap_or(self.temperature)),
+            min_p: Some(self.min_p),
+            top_p: Some(self.top_p),
+            top_k: Some(self.top_k),
+            num_thread: Some(self.num_thread),
+            num_batch: Some(self.num_batch),
+            repeat_penalty: Some(self.repeat_penalty),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct CalibrationConfig {
     pub base_model: String,
@@ -31,22 +95,33 @@ pub struct CalibrationConfig {
     pub user_name: String,
     pub system_prompt: String,
     pub num_ctx: u32,
+    pub num_predict: i32,
     pub temperature: f32,
+    pub min_p: f32,
     pub top_p: f32,
+    pub top_k: u32,
+    pub num_thread: u32,
+    pub num_batch: u32,
     pub repeat_penalty: f32,
 }
 
 impl Default for CalibrationConfig {
     fn default() -> Self {
+        let pro = ProCalibrationProfile::from_model(DEFAULT_BASE_MODEL, None, 14_028, 6);
         Self {
             base_model: DEFAULT_BASE_MODEL.to_string(),
             target_model: DEFAULT_BAKED_MODEL.to_string(),
             user_name: "User".to_string(),
             system_prompt: BUILTIN_CORE_FALLBACK.trim().to_string(),
-            num_ctx: 8192,
-            temperature: 0.2,
-            top_p: 0.9,
-            repeat_penalty: 1.08,
+            num_ctx: pro.num_ctx,
+            num_predict: pro.num_predict,
+            temperature: pro.temperature,
+            min_p: pro.min_p,
+            top_p: pro.top_p,
+            top_k: pro.top_k,
+            num_thread: pro.num_thread,
+            num_batch: pro.num_batch,
+            repeat_penalty: pro.repeat_penalty,
         }
     }
 }
@@ -58,6 +133,33 @@ impl CalibrationConfig {
             system_prompt,
             ..Default::default()
         })
+    }
+
+    pub fn with_pro_profile(mut self, profile: ProCalibrationProfile) -> Self {
+        self.num_ctx = profile.num_ctx;
+        self.num_predict = profile.num_predict;
+        self.temperature = profile.temperature;
+        self.min_p = profile.min_p;
+        self.top_p = profile.top_p;
+        self.top_k = profile.top_k;
+        self.num_thread = profile.num_thread;
+        self.num_batch = profile.num_batch;
+        self.repeat_penalty = profile.repeat_penalty;
+        self
+    }
+
+    pub fn pro_profile(&self) -> ProCalibrationProfile {
+        ProCalibrationProfile {
+            num_ctx: self.num_ctx,
+            num_predict: self.num_predict,
+            min_p: self.min_p,
+            top_p: self.top_p,
+            top_k: self.top_k,
+            num_thread: self.num_thread,
+            num_batch: self.num_batch,
+            temperature: self.temperature,
+            repeat_penalty: self.repeat_penalty,
+        }
     }
 
     pub fn with_user_name(mut self, user_name: impl Into<String>) -> Self {
@@ -159,6 +261,12 @@ pub fn verify_smoke_response(text: &str, expected_user_name: &str) -> SmokeCheck
     }
 }
 
+/// 3-Point Behavioral Benchmark verification for concise structured output.
+pub fn verify_concise_structured_response(text: &str) -> bool {
+    let trimmed = text.trim();
+    !trimmed.is_empty() && trimmed.chars().count() <= 1200
+}
+
 pub fn verify_tool_json_response(text: &str, tool_calls_present: bool) -> bool {
     if tool_calls_present {
         return true;
@@ -176,12 +284,8 @@ pub async fn calibrate_brain(
 ) -> Result<CalibrationReport, BakerError> {
     let started = Instant::now();
 
-    let parameters = serde_json::json!({
-        "num_ctx": config.num_ctx,
-        "temperature": config.temperature,
-        "top_p": config.top_p,
-        "repeat_penalty": config.repeat_penalty,
-    });
+    let pro = config.pro_profile();
+    let parameters = pro.to_ollama_parameters_json();
 
     client
         .create_model(CreateModelRequest {
@@ -203,13 +307,7 @@ pub async fn calibrate_brain(
         stream: false,
         think: Some(false),
         tools: None,
-        options: Some(ChatOptions {
-            num_ctx: Some(config.num_ctx),
-            num_predict: None,
-            temperature: Some(config.temperature),
-            top_p: Some(config.top_p),
-            repeat_penalty: Some(config.repeat_penalty),
-        }),
+        options: Some(pro.to_chat_options(None)),
         keep_alive: None,
     };
 
@@ -233,13 +331,7 @@ pub async fn calibrate_brain(
         stream: false,
         think: Some(false),
         tools: None,
-        options: Some(ChatOptions {
-            num_ctx: Some(config.num_ctx),
-            num_predict: None,
-            temperature: Some(0.0),
-            top_p: Some(config.top_p),
-            repeat_penalty: Some(config.repeat_penalty),
-        }),
+        options: Some(pro.to_chat_options(Some(0.0))),
         keep_alive: None,
     };
 
@@ -253,15 +345,20 @@ pub async fn calibrate_brain(
         .as_ref()
         .is_some_and(|calls| !calls.is_empty());
     let has_valid_tool_json = verify_tool_json_response(&tool_msg.content, tool_calls_present);
+    let is_concise_structured = verify_concise_structured_response(&raw_smoke_response);
 
-    let smoke_test_passed = check1.passed() && has_valid_tool_json;
+    let smoke_test_passed = check1.passed() && has_valid_tool_json && is_concise_structured;
     let duration_ms = started.elapsed().as_millis() as u64;
 
     if !smoke_test_passed {
         return Err(BakerError::SmokeTestFailed {
             reason: format!(
-                "user_name({})={}, skill_header={}, valid_tool_json={}",
-                config.user_name, check1.has_user_name, check1.has_skill_header, has_valid_tool_json
+                "user_name({})={}, skill_header={}, valid_tool_json={}, concise_structured={}",
+                config.user_name,
+                check1.has_user_name,
+                check1.has_skill_header,
+                has_valid_tool_json,
+                is_concise_structured
             ),
         });
     }
@@ -324,22 +421,28 @@ where
     );
 
     // Stage 3: 65% Bake / Profile
+    let pro = config.pro_profile();
     let active_model_id = if provider == LocalProvider::Ollama {
         let client = OllamaClient::new(endpoint)?;
         on_progress(
             65,
             "Bake/Profile",
             format!(
-                "Baking model '{}' dari '{}' via POST /api/create (num_ctx={})...",
-                config.target_model, config.base_model, config.num_ctx
+                "Baking '{}' dari '{}' (num_ctx={}, num_predict={}, min_p={}, top_p={}, top_k={}, num_thread={}, num_batch={}, temp={}, repeat_penalty={})...",
+                config.target_model,
+                config.base_model,
+                pro.num_ctx,
+                pro.num_predict,
+                pro.min_p,
+                pro.top_p,
+                pro.top_k,
+                pro.num_thread,
+                pro.num_batch,
+                pro.temperature,
+                pro.repeat_penalty
             ),
         );
-        let parameters = serde_json::json!({
-            "num_ctx": config.num_ctx,
-            "temperature": config.temperature,
-            "top_p": config.top_p,
-            "repeat_penalty": config.repeat_penalty,
-        });
+        let parameters = pro.to_ollama_parameters_json();
         client
             .create_model(CreateModelRequest {
                 model: config.target_model.clone(),
@@ -356,20 +459,25 @@ where
             65,
             "Bake/Profile",
             format!(
-                "Menyiapkan profil system prompt '{}' untuk {} ({})...",
+                "Menyiapkan profil '{}' untuk {} (num_ctx={}, min_p={}, top_p={}, top_k={}, num_thread={}, num_batch={})...",
                 config.base_model,
                 provider.display_name(),
-                endpoint
+                pro.num_ctx,
+                pro.min_p,
+                pro.top_p,
+                pro.top_k,
+                pro.num_thread,
+                pro.num_batch
             ),
         );
         config.base_model.clone()
     };
 
-    // Stage 4: 85% 3-Point Smoke Test
+    // Stage 4: 85% 3-Point Behavioral Benchmark Gate
     on_progress(
         85,
         "3-Point Smoke Test",
-        "Menguji sapaan personal, header SKILL YANG DIPAKAI:, dan format JSON tool call..."
+        "Benchmark 3-titik: (1) Persona + SKILL header, (2) JSON tool call deterministik, (3) Struktur ringkas..."
             .to_string(),
     );
 
@@ -392,13 +500,7 @@ where
         stream: false,
         think: Some(false),
         tools: None,
-        options: Some(ChatOptions {
-            num_ctx: Some(config.num_ctx),
-            num_predict: None,
-            temperature: Some(config.temperature),
-            top_p: Some(config.top_p),
-            repeat_penalty: Some(config.repeat_penalty),
-        }),
+        options: Some(pro.to_chat_options(None)),
         keep_alive: None,
     };
 
@@ -408,13 +510,7 @@ where
         stream: false,
         think: Some(false),
         tools: None,
-        options: Some(ChatOptions {
-            num_ctx: Some(config.num_ctx),
-            num_predict: None,
-            temperature: Some(0.0),
-            top_p: Some(config.top_p),
-            repeat_penalty: Some(config.repeat_penalty),
-        }),
+        options: Some(pro.to_chat_options(Some(0.0))),
         keep_alive: None,
     };
 
@@ -452,15 +548,20 @@ where
         .as_ref()
         .is_some_and(|calls| !calls.is_empty());
     let has_valid_tool_json = verify_tool_json_response(&tool_msg.content, tool_calls_present);
+    let is_concise_structured = verify_concise_structured_response(&raw_smoke_response);
 
-    let smoke_test_passed = check1.passed() && has_valid_tool_json;
+    let smoke_test_passed = check1.passed() && has_valid_tool_json && is_concise_structured;
     let duration_ms = started.elapsed().as_millis() as u64;
 
     if !smoke_test_passed {
         return Err(BakerError::SmokeTestFailed {
             reason: format!(
-                "user_name({})={}, skill_header={}, valid_tool_json={}",
-                config.user_name, check1.has_user_name, check1.has_skill_header, has_valid_tool_json
+                "user_name({})={}, skill_header={}, valid_tool_json={}, concise_structured={}",
+                config.user_name,
+                check1.has_user_name,
+                check1.has_skill_header,
+                has_valid_tool_json,
+                is_concise_structured
             ),
         });
     }
@@ -593,13 +694,36 @@ mod tests {
         assert_eq!(cfg.target_model, "raksaka-qwen3.5:9b");
         assert_eq!(cfg.user_name, "Damar");
         assert_eq!(cfg.num_ctx, 8192);
-        assert!((cfg.temperature - 0.2).abs() < f32::EPSILON);
-        assert!((cfg.top_p - 0.9).abs() < f32::EPSILON);
+        assert_eq!(cfg.num_predict, 4096);
+        assert!((cfg.temperature - 0.25).abs() < f32::EPSILON);
+        assert!((cfg.min_p - 0.05).abs() < f32::EPSILON);
+        assert!((cfg.top_p - 1.0).abs() < f32::EPSILON);
+        assert_eq!(cfg.top_k, 40);
+        assert_eq!(cfg.num_batch, 512);
+        assert_eq!(cfg.num_thread, 6);
         assert!((cfg.repeat_penalty - 1.08).abs() < f32::EPSILON);
         let rendered = cfg.rendered_system_prompt();
         assert!(rendered.contains("Damar"));
         assert!(!rendered.contains("{{USER_NAME}}"));
         assert!(rendered.contains("SKILL YANG DIPAKAI:"));
+    }
+
+    #[test]
+    fn pro_calibration_profile_scales_for_12b_tight_ram() {
+        let pro = ProCalibrationProfile::from_model(
+            "gemma-4-abliterated:12b",
+            Some(7_600_000_000),
+            14_028,
+            6,
+        );
+        assert_eq!(pro.num_ctx, 4096);
+        assert_eq!(pro.num_batch, 256);
+        assert_eq!(pro.num_thread, 6);
+        assert_eq!(pro.top_k, 40);
+        let params = pro.to_ollama_parameters_json();
+        assert_eq!(params["num_ctx"], 4096);
+        assert_eq!(params["num_batch"], 256);
+        assert_eq!(params["num_thread"], 6);
     }
 
     #[test]

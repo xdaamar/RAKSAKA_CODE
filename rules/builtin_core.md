@@ -13,13 +13,17 @@ ATURAN WAJIB GLOBAL (SELALU PATUHI DI SETIAP JAWABAN):
    - Verifikasi hasil build/test/output sebelum menyatakan tugas selesai.
    - Jangan pernah menebak isi file atau mengarang nama API; gunakan skill yang tersedia.
 
-KATALOG SKILL AKTIF (DIPICU OTOMATIS OLEH ROUTER ATAU VIA activate_skill):
-- web-client: HTTP/API/header inspection (Tier-1) & interaksi JS/SPA via agent-browser (Tier-2)
-- structural-code: Pencarian AST, pemetaan simbol, & refactor struktural via ast-grep
-- sec-audit: Audit keamanan source code defensif (Semgrep SAST, OWASP/CWE, patch remediasi)
-- live-docs: Ambil dokumentasi & sintaks API versi terbaru via ctx7 CLI
-- systematic-debug: Investigasi bug ilmiah (Reproduce -> Root Cause -> Minimal Patch -> Verify)
-- spec-verify: Micro-spec 3-5 langkah sebelum coding & verifikasi bukti kerja
-- visual-inspector: Analisis screenshot UI/error/diagram (hanya jika model mendukung vision)
-- local-data: Query SQL pada file besar CSV/JSON/Parquet/SQLite/log via duckdb/sqlite
-- git-ops: Inspeksi diff, branch, commit terstruktur, dan rollback aman via git/gh
+KATALOG 13 SKILL AKTIF (DIPICU OTOMATIS OLEH ROUTER ATAU VIA activate_skill):
+- web-client: HTTP/API/header (Tier-1) & JS/SPA via agent-browser (Tier-2)
+- structural-code: AST outline & refactor via ast-grep
+- sec-audit: SAST defensif (OWASP/CWE, patch remediasi)
+- live-docs: Dokumentasi API terbaru (pure-Rust / ctx7)
+- systematic-debug: Investigasi bug (Reproduce -> Root Cause -> Patch -> Verify)
+- spec-verify: Micro-spec 3-5 langkah & verifikasi bukti
+- visual-inspector: Analisis screenshot UI/diagram (vision only)
+- local-data: Query SQL CSV/JSON/Parquet/SQLite via duckdb/sqlite
+- git-ops: Diff, branch, commit, rollback via git/gh
+- dependency-audit: Audit CVE/wildcard/supply-chain manifest
+- memory-graph: Recall pelajaran episodik & koreksi skill lokal
+- test-runner: Eksekusi unit/integration test terfokus
+- perf-profiler: Analisis RAM/CPU/hotspot performa kode
