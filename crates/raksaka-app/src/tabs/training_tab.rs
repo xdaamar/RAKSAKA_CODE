@@ -6,8 +6,8 @@ use crate::theme::{colors, ThemeResources};
 use crate::widgets::charts::draw_btop_segmented_bar;
 use crate::widgets::status_strip::HEADER_TOTAL_HEIGHT;
 use crate::widgets::{
-    draw_button, draw_card, draw_disabled_button, draw_status_badge, draw_text_line,
-    draw_text_line_flags, measure_button_width,
+    draw_brutalist_card, draw_button, draw_card, draw_disabled_button, draw_status_badge,
+    draw_text_line, draw_text_line_flags, measure_button_width,
 };
 
 pub fn draw_training_tab(
@@ -35,7 +35,7 @@ pub fn draw_training_tab(
         right: pad + left_w,
         bottom: top_y + body_h,
     };
-    draw_card(hdc, &roster_rect, theme.brush_card, theme.brush_border);
+    draw_brutalist_card(hdc, &roster_rect, theme.brush_card, theme.brush_border, 2, 2, theme);
 
     let ref_lbl = if state.models_scanning {
         format!("{} Memindai{}", state.spinner_char(), state.dots())
@@ -134,7 +134,7 @@ pub fn draw_training_tab(
             } else {
                 theme.brush_border
             };
-            draw_card(hdc, &card, theme.brush_bg, border);
+            draw_brutalist_card(hdc, &card, theme.brush_bg, border, 2, 2, theme);
 
             let badge_w = theme.draw_verified_badge(hdc, card.left + 8, card.top + 8, m.is_trained);
             draw_text_line_flags(
@@ -240,7 +240,7 @@ pub fn draw_training_tab(
         right: right_x + right_w,
         bottom: top_y + top_panel_h,
     };
-    draw_card(hdc, &adv_rect, theme.brush_card, theme.brush_border);
+    draw_brutalist_card(hdc, &adv_rect, theme.brush_card, theme.brush_border, 2, 2, theme);
 
     let scan_lbl = "Scan Proses";
     let scan_w = measure_button_width(hdc, theme.font_ui_small, scan_lbl, 10);
@@ -323,7 +323,7 @@ pub fn draw_training_tab(
         };
 
         if proc_item.is_pinned_llm {
-            draw_card(hdc, &prow, theme.brush_bg, theme.brush_blue);
+            draw_brutalist_card(hdc, &prow, theme.brush_bg, theme.brush_blue, 2, 0, theme);
             let badge_lbl = "📌 Proses LLM (Dilindungi)";
             let badge_w = measure_button_width(hdc, theme.font_ui_small, badge_lbl, 8);
 
@@ -428,7 +428,7 @@ pub fn draw_training_tab(
         right: right_x + right_w,
         bottom: top_y + body_h,
     };
-    draw_card(hdc, &train_rect, theme.brush_card, theme.brush_border);
+    draw_brutalist_card(hdc, &train_rect, theme.brush_card, theme.brush_border, 2, 2, theme);
 
     let target_model = state
         .discovered_models

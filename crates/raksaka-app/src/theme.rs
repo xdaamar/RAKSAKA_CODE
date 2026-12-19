@@ -24,25 +24,26 @@ pub const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
 pub mod colors {
     use super::{rgb, COLORREF};
 
-    pub const BG_PRIMARY: COLORREF = rgb(0x12, 0x14, 0x17); // #121417
-    pub const BG_CARD: COLORREF = rgb(0x1A, 0x1D, 0x22); // #1A1D22
-    pub const BG_COMPOSER: COLORREF = rgb(0x16, 0x19, 0x1E); // #16191E
-    pub const BG_USER_BUBBLE: COLORREF = rgb(0x1F, 0x25, 0x2E);
-    pub const BG_BUTTON: COLORREF = rgb(0x21, 0x26, 0x2D); // #21262D
-    pub const BG_BUTTON_HOVER: COLORREF = rgb(0x2B, 0x32, 0x3C); // #2B323C
-    pub const BG_DISABLED: COLORREF = rgb(0x15, 0x18, 0x1D); // #15181D
-    pub const BG_BADGE: COLORREF = rgb(0x16, 0x1A, 0x20); // #161A20
-    pub const BORDER: COLORREF = rgb(0x2A, 0x2F, 0x37); // #2A2F37
-    pub const BORDER_DISABLED: COLORREF = rgb(0x24, 0x29, 0x30); // #242930
+    pub const BG_PRIMARY: COLORREF = rgb(0x0D, 0x0F, 0x14); // #0D0F14
+    pub const BG_CARD: COLORREF = rgb(0x16, 0x1A, 0x23); // #161A23
+    pub const BG_COMPOSER: COLORREF = rgb(0x1B, 0x20, 0x2C); // #1B202C
+    pub const BG_USER_BUBBLE: COLORREF = rgb(0x19, 0x21, 0x30);
+    pub const BG_BUTTON: COLORREF = rgb(0x1B, 0x20, 0x2C); // #1B202C
+    pub const BG_BUTTON_HOVER: COLORREF = rgb(0x24, 0x2B, 0x3B); // #242B3B
+    pub const BG_DISABLED: COLORREF = rgb(0x12, 0x15, 0x1C); // #12151C
+    pub const BG_BADGE: COLORREF = rgb(0x14, 0x18, 0x21); // #141821
+    pub const BG_SHADOW: COLORREF = rgb(0x04, 0x05, 0x07); // #040507
+    pub const BORDER: COLORREF = rgb(0x2E, 0x37, 0x48); // #2E3748
+    pub const BORDER_DISABLED: COLORREF = rgb(0x20, 0x26, 0x33); // #202633
     pub const TEXT_PRIMARY: COLORREF = rgb(0xE6, 0xEA, 0xF0); // #E6EAF0
     pub const TEXT_SECONDARY: COLORREF = rgb(0x8B, 0x94, 0x9E); // #8B949E
     pub const TEXT_DISABLED: COLORREF = rgb(0x52, 0x5A, 0x65); // #525A65
-    pub const BG_CODE: COLORREF = rgb(0x0D, 0x0F, 0x12); // #0D0F12
-    pub const ACCENT_GREEN: COLORREF = rgb(0x3F, 0xB9, 0x50); // #3FB950
-    pub const ACCENT_YELLOW: COLORREF = rgb(0xD2, 0x99, 0x22); // #D29922
-    pub const ACCENT_RED: COLORREF = rgb(0xF8, 0x51, 0x49); // #F85149
-    pub const ACCENT_BLUE: COLORREF = rgb(0x58, 0xA6, 0xFF); // #58A6FF
-    pub const INLINE_CODE: COLORREF = rgb(0x9C, 0xDC, 0xFE); // #9CDCFE
+    pub const BG_CODE: COLORREF = rgb(0x09, 0x0B, 0x0F); // #090B0F
+    pub const ACCENT_GREEN: COLORREF = rgb(0x22, 0xC5, 0x5E); // #22C55E (Acid Emerald)
+    pub const ACCENT_YELLOW: COLORREF = rgb(0xF5, 0x9E, 0x0B); // #F59E0B (Electric Amber)
+    pub const ACCENT_RED: COLORREF = rgb(0xF4, 0x3F, 0x5E); // #F43F5E (Coral Red)
+    pub const ACCENT_BLUE: COLORREF = rgb(0x38, 0xBD, 0xF8); // #38BDF8 (Cyber Cyan)
+    pub const INLINE_CODE: COLORREF = rgb(0x7D, 0xD3, 0xFC); // #7DD3FC
 }
 
 /// Pre-decoded 32bpp premultiplied-alpha DIB for Win32 `AlphaBlend`.
@@ -154,6 +155,7 @@ pub struct ThemeResources {
     pub brush_button_hover: HBRUSH,
     pub brush_disabled: HBRUSH,
     pub brush_badge: HBRUSH,
+    pub brush_shadow: HBRUSH,
     pub brush_code: HBRUSH,
     pub brush_border: HBRUSH,
     pub brush_border_disabled: HBRUSH,
@@ -245,6 +247,7 @@ impl ThemeResources {
                 brush_button_hover: CreateSolidBrush(colors::BG_BUTTON_HOVER),
                 brush_disabled: CreateSolidBrush(colors::BG_DISABLED),
                 brush_badge: CreateSolidBrush(colors::BG_BADGE),
+                brush_shadow: CreateSolidBrush(colors::BG_SHADOW),
                 brush_code: CreateSolidBrush(colors::BG_CODE),
                 brush_border: CreateSolidBrush(colors::BORDER),
                 brush_border_disabled: CreateSolidBrush(colors::BORDER_DISABLED),
@@ -347,6 +350,7 @@ impl Drop for ThemeResources {
             let _ = DeleteObject(self.brush_button_hover);
             let _ = DeleteObject(self.brush_disabled);
             let _ = DeleteObject(self.brush_badge);
+            let _ = DeleteObject(self.brush_shadow);
             let _ = DeleteObject(self.brush_code);
             let _ = DeleteObject(self.brush_border);
             let _ = DeleteObject(self.brush_border_disabled);
@@ -394,9 +398,9 @@ mod tests {
 
     #[test]
     fn test_rgb_to_colorref_layout() {
-        assert_eq!(colors::BG_PRIMARY.0, 0x00171412);
-        assert_eq!(colors::ACCENT_GREEN.0, 0x0050B93F);
-        assert_eq!(colors::ACCENT_RED.0, 0x004951F8);
+        assert_eq!(colors::BG_PRIMARY.0, 0x00140F0D);
+        assert_eq!(colors::ACCENT_GREEN.0, 0x005EC522);
+        assert_eq!(colors::ACCENT_RED.0, 0x005E3FF4);
     }
 
     #[test]

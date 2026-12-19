@@ -8,8 +8,9 @@ use windows::Win32::Graphics::Gdi::{
 use crate::app_state::{AppState, BubbleBlock, BubbleRole, ChatBubble, HitAction, HitTarget};
 use crate::theme::{banner_target_rect, colors, ThemeResources};
 use crate::widgets::{
-    draw_button, draw_card, draw_disabled_button, draw_text_centered, draw_text_line,
-    draw_text_line_flags, draw_text_wrapped, measure_button_width, measure_text_wrapped,
+    draw_brutalist_card, draw_button, draw_card, draw_disabled_button, draw_text_centered,
+    draw_text_line, draw_text_line_flags, draw_text_wrapped, fill_rect, measure_button_width,
+    measure_text_wrapped,
 };
 
 pub fn draw_chat_viewport(
@@ -452,11 +453,19 @@ fn draw_bubble(
         right: x + w,
         bottom: y + total_h,
     };
-    let bg = match bubble.role {
-        BubbleRole::User => theme.brush_user_bubble,
-        BubbleRole::Assistant | BubbleRole::SystemNotice => theme.brush_card,
+    let (bg, left_accent) = match bubble.role {
+        BubbleRole::User => (theme.brush_user_bubble, theme.brush_blue),
+        BubbleRole::Assistant => (theme.brush_card, theme.brush_green),
+        BubbleRole::SystemNotice => (theme.brush_card, theme.brush_yellow),
     };
-    draw_card(hdc, &card_rect, bg, theme.brush_border);
+    draw_brutalist_card(hdc, &card_rect, bg, theme.brush_border, 2, 2, theme);
+    let accent_bar = RECT {
+        left: card_rect.left + 2,
+        top: card_rect.top + 2,
+        right: card_rect.left + 6,
+        bottom: card_rect.bottom - 2,
+    };
+    fill_rect(hdc, &accent_bar, left_accent);
 
     let mut cy = y + 14;
     let (role_label, role_color) = match bubble.role {
@@ -554,18 +563,26 @@ fn draw_bubble(
             right: x + w - inner_pad,
             bottom: cy + 24,
         };
-        draw_card(hdc, &pill_rect, theme.brush_bg, theme.brush_border);
+        draw_brutalist_card(
+            hdc,
+            &pill_rect,
+            theme.brush_bg,
+            theme.brush_yellow,
+            2,
+            0,
+            theme,
+        );
         draw_text_line(
             hdc,
             &RECT {
-                left: pill_rect.left + 8,
+                left: pill_rect.left + 10,
                 top: pill_rect.top,
                 right: pill_rect.right - 8,
                 bottom: pill_rect.bottom,
             },
             &pill_text,
             theme.font_ui_small,
-            colors::TEXT_SECONDARY,
+            colors::ACCENT_YELLOW,
             true,
         );
         push_clipped_hit(
@@ -833,7 +850,7 @@ fn draw_approval_card(
         right: x + w,
         bottom: y + total_h,
     };
-    draw_card(hdc, &rect, theme.brush_card, theme.brush_yellow);
+    draw_brutalist_card(hdc, &rect, theme.brush_card, theme.brush_yellow, 2, 3, theme);
 
     draw_text_line(
         hdc,

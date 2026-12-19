@@ -7,8 +7,8 @@ use windows::Win32::Graphics::Gdi::{
 use crate::app_state::{ActiveTab, AppState, HitAction, HitTarget};
 use crate::theme::{colors, ThemeResources};
 use crate::widgets::{
-    color_for_health, draw_button, draw_card, draw_text_centered, draw_text_line_flags, fill_rect,
-    measure_button_width,
+    color_for_health, draw_brutalist_card, draw_button, draw_text_centered, draw_text_line_flags,
+    fill_rect, measure_button_width,
 };
 
 pub const HEADER_TOTAL_HEIGHT: i32 = 44;
@@ -47,25 +47,37 @@ pub fn draw_header(
         };
         let active = state.active_tab == tab;
         if active {
-            draw_card(hdc, &rect, theme.brush_bg, theme.brush_blue);
+            draw_brutalist_card(
+                hdc,
+                &rect,
+                theme.brush_composer,
+                theme.brush_blue,
+                2,
+                2,
+                theme,
+            );
+            let accent = RECT {
+                left: rect.left + 2,
+                top: rect.bottom - 3,
+                right: rect.right - 2,
+                bottom: rect.bottom,
+            };
+            fill_rect(hdc, &accent, theme.brush_blue);
             draw_text_centered(hdc, &rect, label, theme.font_ui_small, colors::TEXT_PRIMARY);
             hits.push(HitTarget {
                 rect,
                 action: HitAction::SelectTab(tab),
             });
         } else {
-            draw_button(
-                hdc,
+            let is_hov = state.hovered_action.as_ref() == Some(&HitAction::SelectTab(tab));
+            let bg = if is_hov { theme.brush_button_hover } else { theme.brush_card };
+            let border = if is_hov { theme.brush_blue } else { theme.brush_border };
+            draw_brutalist_card(hdc, &rect, bg, border, 1, 0, theme);
+            draw_text_centered(hdc, &rect, label, theme.font_ui_small, colors::TEXT_SECONDARY);
+            hits.push(HitTarget {
                 rect,
-                label,
-                theme.brush_card,
-                theme.brush_border,
-                colors::TEXT_SECONDARY,
-                theme,
-                HitAction::SelectTab(tab),
-                state.hovered_action.as_ref(),
-                hits,
-            );
+                action: HitAction::SelectTab(tab),
+            });
         }
         x += w + 6;
     }

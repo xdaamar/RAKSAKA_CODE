@@ -25,6 +25,42 @@ pub fn draw_card(hdc: HDC, rect: &RECT, fill: HBRUSH, border: HBRUSH) {
     }
 }
 
+/// Pure-GDI Dark Neo-Brutalist card with optional hard offset shadow and crisp 1px/2px border.
+pub fn draw_brutalist_card(
+    hdc: HDC,
+    rect: &RECT,
+    bg: HBRUSH,
+    border: HBRUSH,
+    border_px: i32,
+    shadow_px: i32,
+    theme: &ThemeResources,
+) {
+    unsafe {
+        if shadow_px > 0 {
+            let shadow = RECT {
+                left: rect.left + shadow_px,
+                top: rect.top + shadow_px,
+                right: rect.right + shadow_px,
+                bottom: rect.bottom + shadow_px,
+            };
+            let _ = FillRect(hdc, &shadow, theme.brush_shadow);
+        }
+        let _ = FillRect(hdc, rect, bg);
+        if border_px >= 1 {
+            let _ = FrameRect(hdc, rect, border);
+        }
+        if border_px >= 2 && rect.right - rect.left > 2 && rect.bottom - rect.top > 2 {
+            let inner = RECT {
+                left: rect.left + 1,
+                top: rect.top + 1,
+                right: rect.right - 1,
+                bottom: rect.bottom - 1,
+            };
+            let _ = FrameRect(hdc, &inner, border);
+        }
+    }
+}
+
 /// Measure exact pixel width of a button label using `GetTextExtentPoint32W` + horizontal padding.
 pub fn measure_button_width(hdc: HDC, font: HFONT, label: &str, min_pad: i32) -> i32 {
     unsafe {
@@ -179,7 +215,8 @@ pub fn draw_button(
     } else {
         border_brush
     };
-    draw_card(hdc, &rect, fill, border);
+    let shadow_px = if is_hovered { 3 } else { 2 };
+    draw_brutalist_card(hdc, &rect, fill, border, 2, shadow_px, theme);
     draw_text_centered(hdc, &rect, label, theme.font_ui_small, text_color);
     hits.push(HitTarget { rect, action });
 }

@@ -6,7 +6,7 @@ use windows::Win32::Graphics::Gdi::{
 
 use crate::theme::{colors, ThemeResources};
 use crate::widgets::{
-    draw_card, draw_text_line, draw_text_line_flags, measure_button_width,
+    draw_brutalist_card, draw_card, draw_text_line, draw_text_line_flags, measure_button_width,
 };
 
 /// Draw a Kali/`btop`-style segmented vertical-block progress bar.
@@ -111,7 +111,7 @@ pub fn draw_sparkline(
     pen: HPEN,
     theme: &ThemeResources,
 ) {
-    draw_card(hdc, &rect, theme.brush_card, theme.brush_border);
+    draw_brutalist_card(hdc, &rect, theme.brush_card, theme.brush_border, 2, 2, theme);
 
     let title_rect = RECT {
         left: rect.left + 10,

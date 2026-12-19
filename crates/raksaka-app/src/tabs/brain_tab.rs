@@ -5,8 +5,8 @@ use crate::app_state::{AppState, HitAction, HitTarget};
 use crate::theme::{colors, ThemeResources};
 use crate::widgets::status_strip::HEADER_TOTAL_HEIGHT;
 use crate::widgets::{
-    draw_button, draw_card, draw_disabled_button, draw_status_badge, draw_text_line,
-    draw_text_line_flags, measure_button_width,
+    draw_brutalist_card, draw_button, draw_card, draw_disabled_button, draw_status_badge,
+    draw_text_line, draw_text_line_flags, measure_button_width,
 };
 
 pub fn draw_brain_tab(
@@ -27,7 +27,7 @@ pub fn draw_brain_tab(
         right: width - pad,
         bottom: y + 112,
     };
-    draw_card(hdc, &cal_rect, theme.brush_card, theme.brush_border);
+    draw_brutalist_card(hdc, &cal_rect, theme.brush_card, theme.brush_border, 2, 2, theme);
 
     draw_text_line_flags(
         hdc,
@@ -218,7 +218,7 @@ pub fn draw_brain_tab(
         right: width - pad,
         bottom: (height - 14).max(y + 120),
     };
-    draw_card(hdc, &list_rect, theme.brush_card, theme.brush_border);
+    draw_brutalist_card(hdc, &list_rect, theme.brush_card, theme.brush_border, 2, 2, theme);
 
     let repair_lbl = if state.cli_repair_active {
         format!("{} Memperbaiki CLI{}", state.spinner_char(), state.dots())

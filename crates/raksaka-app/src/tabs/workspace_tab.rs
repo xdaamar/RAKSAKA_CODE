@@ -9,8 +9,8 @@ use crate::theme::{banner_target_rect, colors, ThemeResources};
 use crate::widgets::chat_view::draw_chat_viewport;
 use crate::widgets::status_strip::HEADER_TOTAL_HEIGHT;
 use crate::widgets::{
-    draw_button, draw_card, draw_disabled_button, draw_text_centered, draw_text_line,
-    draw_text_line_flags, measure_button_width,
+    draw_brutalist_card, draw_button, draw_card, draw_disabled_button, draw_text_centered,
+    draw_text_line, draw_text_line_flags, measure_button_width,
 };
 
 pub const COMPOSER_CARD_HEIGHT: i32 = 104;
@@ -143,8 +143,16 @@ pub fn draw_workspace_tab(
     };
     draw_chat_viewport(hdc, chat_rect, state, theme, chat_hits, chrome_hits);
 
-    // Modern OpenCode-style Bottom Composer Card
-    draw_card(hdc, &comp_card, theme.brush_composer, theme.brush_border);
+    // Modern Neo-Brutalist Bottom Composer Card
+    draw_brutalist_card(
+        hdc,
+        &comp_card,
+        theme.brush_composer,
+        theme.brush_border,
+        2,
+        3,
+        theme,
+    );
 
     let bar_y = comp_card.bottom - 34;
     let bar_h = 26;
@@ -384,7 +392,7 @@ fn draw_session_manager_popover(
         right: comp_card.left + 12 + pop_w,
         bottom: comp_card.top - 6,
     };
-    draw_card(hdc, &pop, theme.brush_card, theme.brush_blue);
+    draw_brutalist_card(hdc, &pop, theme.brush_card, theme.brush_blue, 2, 3, theme);
 
     let new_lbl = "+ Sesi Baru";
     let new_w = measure_button_width(hdc, theme.font_ui_small, new_lbl, 10);
@@ -575,7 +583,7 @@ fn draw_model_picker_popover(
         right: comp_card.left + 12 + pop_w,
         bottom: comp_card.top - 6,
     };
-    draw_card(hdc, &pop, theme.brush_card, theme.brush_blue);
+    draw_brutalist_card(hdc, &pop, theme.brush_card, theme.brush_blue, 2, 3, theme);
 
     let ref_lbl = if state.models_scanning {
         format!("{} Memindai{}", state.spinner_char(), state.dots())
@@ -683,7 +691,7 @@ fn draw_onboarding_screen(
     chrome_hits: &mut Vec<HitTarget>,
 ) {
     let card = onboarding_card_rect(width, height);
-    draw_card(hdc, &card, theme.brush_card, theme.brush_border);
+    draw_brutalist_card(hdc, &card, theme.brush_card, theme.brush_border, 2, 3, theme);
 
     if let Some(banner) = &theme.banner {
         let target = banner_target_rect(

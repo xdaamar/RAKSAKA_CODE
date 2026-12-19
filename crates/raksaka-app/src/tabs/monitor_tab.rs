@@ -7,8 +7,8 @@ use crate::theme::{colors, ThemeResources};
 use crate::widgets::charts::{draw_btop_segmented_bar, draw_sparkline};
 use crate::widgets::status_strip::HEADER_TOTAL_HEIGHT;
 use crate::widgets::{
-    color_for_health, draw_button, draw_card, draw_disabled_button, draw_text_line,
-    measure_button_width,
+    color_for_health, draw_brutalist_card, draw_button, draw_card, draw_disabled_button,
+    draw_text_line, measure_button_width,
 };
 
 pub fn draw_monitor_tab(
@@ -70,7 +70,7 @@ pub fn draw_monitor_tab(
             ),
         }
     };
-    draw_card(hdc, &banner_rect, theme.brush_card, guard_border);
+    draw_brutalist_card(hdc, &banner_rect, theme.brush_card, guard_border, 2, 2, theme);
 
     let pause_lbl = "⏸ Pause & Break";
     let pause_w = measure_button_width(hdc, theme.font_ui_small, pause_lbl, 10);
@@ -313,7 +313,7 @@ pub fn draw_monitor_tab(
         right: width - pad,
         bottom: (height - 12).max(log_top + 80),
     };
-    draw_card(hdc, &log_rect, theme.brush_code, theme.brush_border);
+    draw_brutalist_card(hdc, &log_rect, theme.brush_code, theme.brush_border, 2, 2, theme);
 
     let filters = [
         (LogFilter::All, "All"),
