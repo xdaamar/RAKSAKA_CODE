@@ -272,6 +272,7 @@ pub enum HitAction {
     ToggleSkill(String),
     ReprobeSkills,
     RepairMissingClis,
+    ApplyOllamaEnvOptimization,
     ToggleModelPicker,
     RefreshModels,
     SelectModel(usize),
@@ -355,6 +356,15 @@ pub struct AppState {
     pub sessions: Vec<SessionRosterEntry>,
     pub total_sessions_size_bytes: u64,
     pub session_panel_open: bool,
+
+    pub opt_tier: String,
+    pub opt_kv_quant: String,
+    pub opt_num_ctx: u32,
+    pub opt_num_keep: u32,
+    pub opt_num_thread: u32,
+    pub opt_num_batch: u32,
+    pub opt_keep_alive: String,
+    pub opt_env_optimized: bool,
 
     /// Layered hit targets: chat_hits (lower priority) vs chrome_hits (header/toolbar/composer).
     pub chat_hit_targets: Vec<HitTarget>,
@@ -443,6 +453,15 @@ impl AppState {
             sessions: Vec::new(),
             total_sessions_size_bytes: 0,
             session_panel_open: false,
+
+            opt_tier: "Mid".to_string(),
+            opt_kv_quant: "q8_0".to_string(),
+            opt_num_ctx: 8192,
+            opt_num_keep: 420,
+            opt_num_thread: 6,
+            opt_num_batch: 512,
+            opt_keep_alive: "15m".to_string(),
+            opt_env_optimized: false,
 
             chat_hit_targets: Vec::new(),
             chrome_hit_targets: Vec::new(),

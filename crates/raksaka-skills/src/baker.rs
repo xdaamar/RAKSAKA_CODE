@@ -29,6 +29,8 @@ pub enum BakerError {
 pub struct ProCalibrationProfile {
     pub num_ctx: u32,
     pub num_predict: i32,
+    pub num_keep: u32,
+    pub use_mmap: bool,
     pub min_p: f32,
     pub top_p: f32,
     pub top_k: u32,
@@ -49,6 +51,8 @@ impl ProCalibrationProfile {
         Self {
             num_ctx: mp.recommended_num_ctx,
             num_predict: mp.recommended_num_predict,
+            num_keep: mp.recommended_num_keep,
+            use_mmap: mp.use_mmap,
             min_p: mp.min_p,
             top_p: mp.top_p,
             top_k: mp.top_k,
@@ -63,6 +67,8 @@ impl ProCalibrationProfile {
         serde_json::json!({
             "num_ctx": self.num_ctx,
             "num_predict": self.num_predict,
+            "num_keep": self.num_keep,
+            "use_mmap": self.use_mmap,
             "min_p": self.min_p,
             "top_p": self.top_p,
             "top_k": self.top_k,
@@ -77,6 +83,9 @@ impl ProCalibrationProfile {
         ChatOptions {
             num_ctx: Some(self.num_ctx),
             num_predict: Some(self.num_predict),
+            num_keep: Some(self.num_keep),
+            use_mmap: Some(self.use_mmap),
+            num_gpu: None,
             temperature: Some(temperature_override.unwrap_or(self.temperature)),
             min_p: Some(self.min_p),
             top_p: Some(self.top_p),
@@ -149,9 +158,12 @@ impl CalibrationConfig {
     }
 
     pub fn pro_profile(&self) -> ProCalibrationProfile {
+        let dynamic_num_keep = (self.rendered_system_prompt().len() / 4 + 32) as u32;
         ProCalibrationProfile {
             num_ctx: self.num_ctx,
             num_predict: self.num_predict,
+            num_keep: dynamic_num_keep,
+            use_mmap: true,
             min_p: self.min_p,
             top_p: self.top_p,
             top_k: self.top_k,
@@ -724,6 +736,8 @@ mod tests {
         assert_eq!(params["num_ctx"], 4096);
         assert_eq!(params["num_batch"], 256);
         assert_eq!(params["num_thread"], 6);
+        assert_eq!(params["use_mmap"], true);
+        assert!(params["num_keep"].as_u64().unwrap() >= 32);
     }
 
     #[test]

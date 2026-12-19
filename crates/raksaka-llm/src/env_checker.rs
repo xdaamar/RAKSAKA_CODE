@@ -63,6 +63,7 @@ impl EnvChecker {
         ("OLLAMA_FLASH_ATTENTION", "1"),
         ("OLLAMA_KV_CACHE_TYPE", "q8_0"),
         ("OLLAMA_MAX_LOADED_MODELS", "1"),
+        ("OLLAMA_NUM_PARALLEL", "1"),
     ];
 
     /// Check current process environment and Windows User Registry (`HKCU\Environment`).
@@ -122,6 +123,50 @@ impl EnvChecker {
     }
 }
 
+/// Apply all 4 recommended Ollama User environment variables via `setx` with `CREATE_NO_WINDOW`.
+pub fn apply_ollama_env_optimization(kv_cache_type: &str) -> Result<String, String> {
+    let kv = kv_cache_type.trim();
+    let kv_val = if kv.eq_ignore_ascii_case("q4_0") {
+        "q4_0"
+    } else {
+        "q8_0"
+    };
+
+    let pairs = [
+        ("OLLAMA_FLASH_ATTENTION", "1"),
+        ("OLLAMA_KV_CACHE_TYPE", kv_val),
+        ("OLLAMA_MAX_LOADED_MODELS", "1"),
+        ("OLLAMA_NUM_PARALLEL", "1"),
+    ];
+
+    #[cfg(windows)]
+    {
+        for (key, val) in pairs {
+            let mut cmd = Command::new("setx");
+            cmd.args([key, val]);
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            let out = cmd.output().map_err(|e| format!("Gagal jalankan setx: {}", e))?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                return Err(format!("setx {}={} gagal: {}", key, val, err));
+            }
+        }
+        Ok(format!(
+            "Berhasil mengatur OLLAMA_FLASH_ATTENTION=1, OLLAMA_KV_CACHE_TYPE={}, OLLAMA_MAX_LOADED_MODELS=1, OLLAMA_NUM_PARALLEL=1. Restart Ollama agar berlaku.",
+            kv_val
+        ))
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = pairs;
+        Ok(format!(
+            "export OLLAMA_FLASH_ATTENTION=1 OLLAMA_KV_CACHE_TYPE={} OLLAMA_MAX_LOADED_MODELS=1 OLLAMA_NUM_PARALLEL=1",
+            kv_val
+        ))
+    }
+}
+
 fn query_windows_user_env(key: &str) -> Option<String> {
     #[cfg(windows)]
     {
@@ -157,11 +202,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_satisfied_when_all_three_match() {
+    fn all_satisfied_when_all_four_match() {
         let mut map = HashMap::new();
         map.insert("OLLAMA_FLASH_ATTENTION", "1");
         map.insert("OLLAMA_KV_CACHE_TYPE", "Q8_0");
         map.insert("OLLAMA_MAX_LOADED_MODELS", "1");
+        map.insert("OLLAMA_NUM_PARALLEL", "1");
 
         let report = EnvChecker::check_from_map(&map);
         assert!(report.all_satisfied());
@@ -177,11 +223,12 @@ mod tests {
 
         let report = EnvChecker::check_from_map(&map);
         assert!(!report.all_satisfied());
-        assert_eq!(report.missing_items().len(), 2);
+        assert_eq!(report.missing_items().len(), 3);
 
         let ps = report.remediation_powershell().unwrap();
         assert!(ps.contains("OLLAMA_KV_CACHE_TYPE"));
         assert!(ps.contains("OLLAMA_MAX_LOADED_MODELS"));
+        assert!(ps.contains("OLLAMA_NUM_PARALLEL"));
     }
 
     #[test]
@@ -191,6 +238,7 @@ mod tests {
             |k| match k {
                 "OLLAMA_KV_CACHE_TYPE" => Some("q8_0".to_string()),
                 "OLLAMA_MAX_LOADED_MODELS" => Some("1".to_string()),
+                "OLLAMA_NUM_PARALLEL" => Some("1".to_string()),
                 _ => None,
             },
         );

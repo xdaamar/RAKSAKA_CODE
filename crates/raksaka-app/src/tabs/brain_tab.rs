@@ -166,7 +166,36 @@ pub fn draw_brain_tab(
     );
     bx += reprobe_w + 8;
 
-    let env_lbl = "Salin Env Optimasi Ollama";
+    if state.opt_env_optimized {
+        let opt_lbl = "✓ Env Ollama Optimal";
+        let opt_w = measure_button_width(hdc, theme.font_ui_small, opt_lbl, 10);
+        draw_status_badge(
+            hdc,
+            RECT { left: bx, top: btn_y, right: bx + opt_w, bottom: btn_y + btn_h },
+            opt_lbl,
+            colors::ACCENT_GREEN,
+            theme,
+        );
+        bx += opt_w + 8;
+    } else {
+        let opt_lbl = "⚡ Terapkan Optimasi Ollama";
+        let opt_w = measure_button_width(hdc, theme.font_ui_small, opt_lbl, 10);
+        draw_button(
+            hdc,
+            RECT { left: bx, top: btn_y, right: bx + opt_w, bottom: btn_y + btn_h },
+            opt_lbl,
+            theme.brush_bg,
+            theme.brush_green,
+            colors::ACCENT_GREEN,
+            theme,
+            HitAction::ApplyOllamaEnvOptimization,
+            state.hovered_action.as_ref(),
+            hits,
+        );
+        bx += opt_w + 8;
+    }
+
+    let env_lbl = "Salin Env";
     let env_w = measure_button_width(hdc, theme.font_ui_small, env_lbl, 10);
     draw_button(
         hdc,

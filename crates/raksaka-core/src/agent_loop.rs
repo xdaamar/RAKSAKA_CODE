@@ -1,4 +1,6 @@
-use crate::budgeter::{compact_old_tool_outputs, ContextBudgeter, PromptMessage, PromptRole};
+use crate::budgeter::{
+    compact_old_tool_outputs, estimate_messages_tokens, ContextBudgeter, PromptMessage, PromptRole,
+};
 use crate::events::{
     AgentLifecycleState, AuditStatus, EngineEvent, FormattedDelta, HardwareSnapshot,
     HealthAlertPayload, HealthLevel, HeavyProcessEntry, LoadedSessionMessage, ModelRosterEntry,
@@ -13,9 +15,10 @@ use raksaka_guard::{
     TempSource as GuardTempSource, ThermalSensor, WinTelemetrySampler,
 };
 use raksaka_llm::{
-    build_model_profile_with_cores, chat_stream_openai_compat, discover_local_models,
-    estimate_ram_fit, extract_tool_call_blocks, prepare_image_from_path, repair_tool_json,
-    ChatMessage, ChatOptions, ChatRequest, DiscoveryReport, LocalProvider, OllamaClient,
+    apply_ollama_env_optimization, build_model_profile_with_cores, chat_stream_openai_compat,
+    compute_optimal_num_ctx, discover_local_models, estimate_ram_fit, extract_tool_call_blocks,
+    parse_kv_architecture, prepare_image_from_path, repair_tool_json, ChatMessage, ChatOptions,
+    ChatRequest, DiscoveryReport, EnvChecker, KvArchitecture, LocalProvider, OllamaClient,
     OllamaToolCall, OllamaToolFunction, RamFitLevel, VisionCapabilityCache,
 };
 use raksaka_memory::{
@@ -99,6 +102,7 @@ pub struct AgentEngine {
     active_endpoint: String,
     active_is_trained: bool,
     active_supports_vision: bool,
+    active_kv_arch: Option<KvArchitecture>,
     last_discovery: DiscoveryReport,
     memory: Arc<MemoryStore>,
     llm: OllamaClient,
@@ -153,6 +157,7 @@ impl AgentEngine {
             active_endpoint,
             active_is_trained: false,
             active_supports_vision: false,
+            active_kv_arch: None,
             last_discovery: DiscoveryReport::default(),
             memory,
             llm,
@@ -487,6 +492,20 @@ impl AgentEngine {
             }
         }
 
+        if self.active_provider == LocalProvider::Ollama {
+            let show_target = if self.active_is_trained {
+                &self.config.model_name
+            } else {
+                &self.config.base_model
+            };
+            self.active_kv_arch = match self.llm.show_model(show_target).await {
+                Ok(show) => show.model_info.as_ref().and_then(parse_kv_architecture),
+                Err(_) => None,
+            };
+        } else {
+            self.active_kv_arch = None;
+        }
+
         self.active_supports_vision = supports_vision.unwrap_or(false);
         let cli_report = probe_all_clis();
         let (avail, _) =
@@ -497,6 +516,43 @@ impl AgentEngine {
         let _ = self
             .event_tx
             .send(EngineEvent::SkillStatusesUpdated(statuses))
+            .await;
+
+        self.emit_optimization_telemetry().await;
+    }
+
+    async fn emit_optimization_telemetry(&self) {
+        let size_bytes = self
+            .last_discovery
+            .models
+            .iter()
+            .find(|m| m.id == self.config.base_model && m.provider == self.active_provider)
+            .and_then(|m| m.size_bytes);
+        let profile = build_model_profile_with_cores(
+            &self.config.base_model,
+            size_bytes,
+            self.usable_ram_mb,
+            physical_core_count(),
+        );
+        let optimal_ctx = compute_optimal_num_ctx(
+            self.active_kv_arch.as_ref(),
+            size_bytes,
+            self.usable_ram_mb,
+            profile.recommended_kv_quant,
+        );
+        let env_optimized = EnvChecker::check_windows_env().all_satisfied();
+        let _ = self
+            .event_tx
+            .send(EngineEvent::OptimizationTelemetry {
+                tier: profile.tier.as_str().to_string(),
+                kv_quant: profile.recommended_kv_quant.to_string(),
+                num_ctx: optimal_ctx,
+                num_keep: profile.recommended_num_keep,
+                num_thread: profile.num_thread,
+                num_batch: profile.num_batch,
+                keep_alive: profile.recommended_keep_alive.to_string(),
+                env_optimized,
+            })
             .await;
     }
 
@@ -675,6 +731,24 @@ impl AgentEngine {
             }
             UiCommand::RefreshSessions => {
                 self.emit_sessions_updated().await;
+            }
+            UiCommand::ApplyOllamaEnvOptimization { kv_cache_type } => {
+                let kv = kv_cache_type.as_deref().unwrap_or("q8_0");
+                match apply_ollama_env_optimization(kv) {
+                    Ok(summary) => {
+                        let msg = format!(
+                            "{summary} — Restart Ollama agar optimasi aktif penuh."
+                        );
+                        self.emit_log("INFO", "OPT", &msg).await;
+                        self.emit_toast("INFO", &msg).await;
+                    }
+                    Err(e) => {
+                        self.emit_log("WARN", "OPT", &e).await;
+                        self.emit_toast("WARN", &format!("Gagal set env Ollama: {e}"))
+                            .await;
+                    }
+                }
+                self.emit_optimization_telemetry().await;
             }
             UiCommand::ToggleSkill { skill_id, enabled } => {
                 if enabled {
@@ -1374,12 +1448,28 @@ impl AgentEngine {
             self.usable_ram_mb,
             physical_core_count(),
         );
-        let effective_num_ctx = self.budgeter.num_ctx.min(model_profile.recommended_num_ctx);
+        let optimal_ctx = compute_optimal_num_ctx(
+            self.active_kv_arch.as_ref(),
+            active_size_bytes,
+            self.usable_ram_mb,
+            model_profile.recommended_kv_quant,
+        );
+        let effective_num_ctx = self.budgeter.num_ctx.min(optimal_ctx);
         self.live_metrics
             .ctx_limit
             .store(effective_num_ctx, Ordering::Relaxed);
-        let tool_schemas =
-            build_tool_schemas_with_limit(&route.allowed_tools, model_profile.max_tools_per_turn);
+        let fast_path = is_conversational_fast_path(&user_text, &route.active_skills);
+        let tool_schemas = if fast_path {
+            self.emit_log(
+                "INFO",
+                "OPT",
+                "Zero-Tool Fast Path aktif (0 tool schema tokens untuk TTFT maksimal)",
+            )
+            .await;
+            Vec::new()
+        } else {
+            build_tool_schemas_with_limit(&route.allowed_tools, model_profile.max_tools_per_turn)
+        };
 
         if model_profile.is_tight_12b_plus && self.last_ram_avail_mb < model_profile.min_free_ram_mb
         {
@@ -1447,9 +1537,13 @@ impl AgentEngine {
 
         // 4. Agentic Loop (LLM Stream <-> Tool Execution + Anti-Cutoff Auto-Continue)
         let mut auto_continues: u8 = 0;
+        let history_budget_55 = ((effective_num_ctx as f32) * 0.55) as u32;
         for _step in 0..8 {
             let Some(turn) = &self.active_turn else { break };
             let cancel = turn.cancel.clone();
+            if estimate_messages_tokens(&history) > history_budget_55 && history.len() > 2 {
+                history = compact_old_tool_outputs(&history);
+            }
             let assembled = self.budgeter.assemble_kv_safe_prompt(
                 &index0_system,
                 addendum.as_deref(),
@@ -1496,10 +1590,15 @@ impl AgentEngine {
                     top_k: Some(model_profile.top_k),
                     num_thread: Some(model_profile.num_thread),
                     num_batch: Some(model_profile.num_batch),
+                    num_keep: Some(model_profile.recommended_num_keep),
+                    use_mmap: Some(model_profile.use_mmap),
+                    num_gpu: None,
                     temperature: Some(0.25),
                     repeat_penalty: Some(1.08),
                 }),
-                keep_alive: None,
+                keep_alive: Some(serde_json::Value::String(
+                    model_profile.recommended_keep_alive.to_string(),
+                )),
             };
 
             self.set_lifecycle(AgentLifecycleState::LoadingModel).await;
@@ -2110,6 +2209,21 @@ fn parse_provider(raw: &str) -> LocalProvider {
     }
 }
 
+/// Zero-Tool Fast Path: skip sending tool JSON schemas for pure conversational/explanation
+/// prompts when no skills were routed and no workspace/action keywords appear.
+pub fn is_conversational_fast_path(prompt: &str, active_skills: &[String]) -> bool {
+    if !active_skills.is_empty() {
+        return false;
+    }
+    let lower = prompt.to_ascii_lowercase();
+    const ACTION_KEYWORDS: &[&str] = &[
+        "file", "folder", "workspace", "kode", "code", "bug", "error", "git", "test", "audit",
+        "cari", "cek", "buat", "edit", "ubah", "hapus", "run", "jalank", "http", "url", ".rs",
+        ".py", ".js", ".ts", "src/", "crates/",
+    ];
+    !ACTION_KEYWORDS.iter().any(|kw| lower.contains(kw))
+}
+
 /// Build OpenAI-compatible Ollama function tool schemas for up to 6 active tools per turn.
 pub fn build_tool_schemas(allowed_tools: &[String]) -> Vec<serde_json::Value> {
     build_tool_schemas_with_limit(allowed_tools, 6)
@@ -2460,5 +2574,14 @@ mod tests {
             4,
         );
         assert_eq!(capped.len(), 4);
+    }
+
+    #[test]
+    fn conversational_fast_path_skips_tools_only_for_pure_chat() {
+        assert!(is_conversational_fast_path("hai", &[]));
+        assert!(is_conversational_fast_path("jelaskan mutex", &[]));
+        assert!(!is_conversational_fast_path("cek struktur workspace", &[]));
+        assert!(!is_conversational_fast_path("edit src/main.rs", &[]));
+        assert!(!is_conversational_fast_path("hai", &["sec-audit".to_string()]));
     }
 }

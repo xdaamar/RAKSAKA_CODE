@@ -7,11 +7,12 @@ pub mod ollama_client;
 pub mod vision;
 
 pub use discovery::{
-    build_model_profile, build_model_profile_with_cores, discover_from_endpoints,
-    discover_local_models, estimate_ram_fit, DiscoveredModel, DiscoveryReport, LocalProvider,
-    ModelProfile, RamFitLevel,
+    build_model_profile, build_model_profile_with_cores, compute_optimal_num_ctx,
+    discover_from_endpoints, discover_local_models, estimate_ram_fit, exact_kv_bytes_per_token,
+    infer_model_tier, parse_kv_architecture, DiscoveredModel, DiscoveryReport, KvArchitecture,
+    LocalProvider, ModelProfile, ModelTier, RamFitLevel,
 };
-pub use env_checker::{EnvCheckItem, EnvCheckReport, EnvChecker};
+pub use env_checker::{apply_ollama_env_optimization, EnvCheckItem, EnvCheckReport, EnvChecker};
 pub use json_repair::{
     extract_tool_call_blocks, repair_and_validate_args, repair_tool_json, JsonRepairError,
 };

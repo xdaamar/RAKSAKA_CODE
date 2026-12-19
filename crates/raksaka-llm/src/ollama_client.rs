@@ -81,6 +81,12 @@ pub struct ChatOptions {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub num_predict: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub num_keep: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub use_mmap: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub num_gpu: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub min_p: Option<f32>,

@@ -449,6 +449,16 @@ pub fn draw_training_tab(
         colors::TEXT_PRIMARY,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
     );
+    let opt_summary = format!(
+        "Tier: {} · KV: {} · Ctx: {} · Keep: {} · Threads: {} · Batch: {} · KeepAlive: {}",
+        state.opt_tier,
+        state.opt_kv_quant,
+        state.opt_num_ctx,
+        state.opt_num_keep,
+        state.opt_num_thread,
+        state.opt_num_batch,
+        state.opt_keep_alive,
+    );
     draw_text_line_flags(
         hdc,
         &RECT {
@@ -457,7 +467,7 @@ pub fn draw_training_tab(
             right: train_rect.right - 12,
             bottom: train_rect.top + 40,
         },
-        "Pro Sampling: min_p=0.05 · Physical-Core num_thread · Adaptive num_ctx/num_batch",
+        &opt_summary,
         theme.font_ui_small,
         colors::INLINE_CODE,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,

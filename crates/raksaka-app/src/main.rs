@@ -882,14 +882,29 @@ fn handle_hit_action(hwnd: HWND, ctx_rc: &SharedCtx, action: HitAction) {
             }
         }
         HitAction::CopyOllamaEnv => {
-            let env_cmds = "setx OLLAMA_FLASH_ATTENTION 1\r\nsetx OLLAMA_KV_CACHE_TYPE q8_0\r\nsetx OLLAMA_MAX_LOADED_MODELS 1";
+            let env_cmds = "setx OLLAMA_FLASH_ATTENTION 1\r\nsetx OLLAMA_KV_CACHE_TYPE q8_0\r\nsetx OLLAMA_MAX_LOADED_MODELS 1\r\nsetx OLLAMA_NUM_PARALLEL 1";
             copy_text_to_clipboard(hwnd, env_cmds);
             let mut ctx = ctx_rc.borrow_mut();
             ctx.state.toast_level = "INFO".to_string();
             ctx.state.toast_message = Some(
-                "Perintah optimasi Ollama (FLASH_ATTENTION, q8_0, MAX_LOADED=1) disalin ke Clipboard."
+                "Perintah optimasi Ollama (FLASH_ATTENTION, q8_0, MAX_LOADED=1, NUM_PARALLEL=1) disalin ke Clipboard."
                     .to_string(),
             );
+            unsafe {
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+        }
+        HitAction::ApplyOllamaEnvOptimization => {
+            {
+                let mut ctx = ctx_rc.borrow_mut();
+                let kv = ctx.state.opt_kv_quant.clone();
+                ctx.state.toast_level = "INFO".to_string();
+                ctx.state.toast_message =
+                    Some("Menerapkan environment optimasi Ollama...".to_string());
+                let _ = ctx.cmd_tx.send(UiCommand::ApplyOllamaEnvOptimization {
+                    kv_cache_type: Some(kv),
+                });
+            }
             unsafe {
                 let _ = InvalidateRect(hwnd, None, false);
             }
@@ -1485,6 +1500,25 @@ fn drain_engine_events(ctx_rc: &SharedCtx) -> Option<(bool, bool)> {
             }
             EngineEvent::ProcessingStage { label, .. } => {
                 ctx.state.processing_stage_label = label;
+            }
+            EngineEvent::OptimizationTelemetry {
+                tier,
+                kv_quant,
+                num_ctx,
+                num_keep,
+                num_thread,
+                num_batch,
+                keep_alive,
+                env_optimized,
+            } => {
+                ctx.state.opt_tier = tier;
+                ctx.state.opt_kv_quant = kv_quant;
+                ctx.state.opt_num_ctx = num_ctx;
+                ctx.state.opt_num_keep = num_keep;
+                ctx.state.opt_num_thread = num_thread;
+                ctx.state.opt_num_batch = num_batch;
+                ctx.state.opt_keep_alive = keep_alive;
+                ctx.state.opt_env_optimized = env_optimized;
             }
         }
     }

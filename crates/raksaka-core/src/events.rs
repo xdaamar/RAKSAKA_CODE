@@ -177,6 +177,9 @@ pub enum UiCommand {
         session_id: String,
     },
     RefreshSessions,
+    ApplyOllamaEnvOptimization {
+        kv_cache_type: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -260,6 +263,16 @@ pub enum EngineEvent {
         block: u8,
         total_blocks: u8,
         label: String,
+    },
+    OptimizationTelemetry {
+        tier: String,
+        kv_quant: String,
+        num_ctx: u32,
+        num_keep: u32,
+        num_thread: u32,
+        num_batch: u32,
+        keep_alive: String,
+        env_optimized: bool,
     },
 }
 

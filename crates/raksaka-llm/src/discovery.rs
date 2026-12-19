@@ -61,11 +61,198 @@ pub enum RamFitLevel {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ModelTier {
+    Micro,
+    Mid,
+    Heavy,
+    Ultra,
+}
+
+impl ModelTier {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Micro => "Micro",
+            Self::Mid => "Mid",
+            Self::Heavy => "Heavy",
+            Self::Ultra => "Ultra",
+        }
+    }
+}
+
+/// Infer model parameter tier (`Micro < 4.5B`, `Mid 4.5B–10.5B`, `Heavy 10.5B–20B`, `Ultra > 20B`).
+pub fn infer_model_tier(model_id: &str, size_bytes: Option<u64>) -> ModelTier {
+    let lower = model_id.to_ascii_lowercase();
+    if let Some(bytes) = size_bytes {
+        // Rough Q4_K_M mapping (~0.60–0.65 GB per B params)
+        if bytes > 13_000_000_000 {
+            return ModelTier::Ultra;
+        } else if bytes >= 6_800_000_000 {
+            return ModelTier::Heavy;
+        } else if bytes >= 2_900_000_000 {
+            return ModelTier::Mid;
+        } else if bytes > 0 {
+            return ModelTier::Micro;
+        }
+    }
+
+    if lower.contains("32b") || lower.contains("30b") || lower.contains("27b") || lower.contains("70b") {
+        ModelTier::Ultra
+    } else if lower.contains("12b") || lower.contains("13b") || lower.contains("14b") || lower.contains("20b") {
+        ModelTier::Heavy
+    } else if lower.contains("7b") || lower.contains("8b") || lower.contains("9b") || lower.contains("10b") {
+        ModelTier::Mid
+    } else if lower.contains("0.5b")
+        || lower.contains("1b")
+        || lower.contains("1.5b")
+        || lower.contains("2b")
+        || lower.contains("3b")
+        || lower.contains("4b")
+    {
+        ModelTier::Micro
+    } else {
+        ModelTier::Mid
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KvArchitecture {
+    pub n_layers: u32,
+    pub n_kv_heads: u32,
+    pub head_dim: u32,
+    pub max_model_ctx: u32,
+}
+
+/// Extract GQA KV-cache dimensions from Ollama `/api/show` `model_info`.
+pub fn parse_kv_architecture(model_info: &serde_json::Value) -> Option<KvArchitecture> {
+    let obj = model_info.as_object()?;
+    let mut n_layers: Option<u32> = None;
+    let mut n_kv_heads: Option<u32> = None;
+    let mut n_heads: Option<u32> = None;
+    let mut embedding_len: Option<u32> = None;
+    let mut key_length: Option<u32> = None;
+    let mut max_model_ctx: Option<u32> = None;
+
+    for (k, v) in obj {
+        let Some(num) = v.as_u64() else {
+            continue;
+        };
+        let n = num as u32;
+        if k.ends_with(".block_count") {
+            n_layers = Some(n);
+        } else if k.ends_with(".attention.head_count_kv") {
+            n_kv_heads = Some(n);
+        } else if k.ends_with(".attention.head_count") {
+            n_heads = Some(n);
+        } else if k.ends_with(".attention.key_length") {
+            key_length = Some(n);
+        } else if k.ends_with(".embedding_length") {
+            embedding_len = Some(n);
+        } else if k.ends_with(".context_length") {
+            max_model_ctx = Some(n);
+        }
+    }
+
+    let n_layers = n_layers?;
+    let n_kv_heads = n_kv_heads.or(n_heads)?;
+    let head_dim = key_length.or_else(|| {
+        let emb = embedding_len?;
+        let heads = n_heads?;
+        emb.checked_div(heads)
+    })?;
+
+    if n_layers == 0 || n_kv_heads == 0 || head_dim == 0 {
+        return None;
+    }
+
+    Some(KvArchitecture {
+        n_layers,
+        n_kv_heads,
+        head_dim,
+        max_model_ctx: max_model_ctx.unwrap_or(32_768),
+    })
+}
+
+/// Exact KV-cache bytes per token: `2 * n_layers * n_kv_heads * head_dim * bytes_per_elem`.
+/// - `q4_0`: 0.5 bytes/elem
+/// - `q8_0`: 1.0 bytes/elem
+/// - `f16` / default: 2.0 bytes/elem
+pub fn exact_kv_bytes_per_token(arch: &KvArchitecture, kv_quant: &str) -> u64 {
+    let base = 2u64
+        .saturating_mul(u64::from(arch.n_layers))
+        .saturating_mul(u64::from(arch.n_kv_heads))
+        .saturating_mul(u64::from(arch.head_dim));
+    match kv_quant.trim().to_ascii_lowercase().as_str() {
+        "q4_0" | "q4_1" | "q4" => base / 2,
+        "q8_0" | "q8" => base,
+        _ => base.saturating_mul(2),
+    }
+}
+
+/// Dynamically select the largest safe context window from `[32768, 16384, 8192, 6144, 4096, 2048]`
+/// leaving at least `2048 MB` OS headroom.
+pub fn compute_optimal_num_ctx(
+    arch: Option<&KvArchitecture>,
+    size_bytes: Option<u64>,
+    avail_ram_mb: u64,
+    kv_quant: &str,
+) -> u32 {
+    const OS_HEADROOM_MB: u64 = 2048;
+    const CANDIDATES: &[u32] = &[32_768, 16_384, 8_192, 6_144, 4_096, 2_048];
+
+    let model_mb = size_bytes.unwrap_or(0) / (1024 * 1024);
+    let max_allowed = arch.map(|a| a.max_model_ctx).unwrap_or(32_768);
+    let budget_mb = avail_ram_mb.saturating_sub(OS_HEADROOM_MB).saturating_sub(model_mb);
+
+    let bytes_per_tok = if let Some(a) = arch {
+        exact_kv_bytes_per_token(a, kv_quant)
+    } else {
+        // Conservative fallback KV estimate scaled by model weight size
+        let rough_f16 = if model_mb >= 12_000 {
+            160_000u64
+        } else if model_mb >= 6_500 {
+            96_000u64
+        } else if model_mb >= 3_000 {
+            65_536u64
+        } else {
+            32_768u64
+        };
+        match kv_quant.trim().to_ascii_lowercase().as_str() {
+            "q4_0" | "q4_1" | "q4" => rough_f16 / 2,
+            "q8_0" | "q8" => rough_f16,
+            _ => rough_f16 * 2,
+        }
+    };
+
+    if bytes_per_tok == 0 {
+        return 2_048;
+    }
+
+    for &ctx in CANDIDATES {
+        if ctx > max_allowed {
+            continue;
+        }
+        // Compute buffer overhead + KV cache in MB
+        let kv_mb = (u64::from(ctx).saturating_mul(bytes_per_tok)) / (1024 * 1024);
+        let compute_overhead_mb = 512u64;
+        if kv_mb.saturating_add(compute_overhead_mb) <= budget_mb {
+            return ctx;
+        }
+    }
+
+    2_048
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct ModelProfile {
+    pub tier: ModelTier,
     pub supports_think_param: bool,
     pub recommended_num_ctx: u32,
     pub recommended_num_predict: i32,
+    pub recommended_num_keep: u32,
+    pub use_mmap: bool,
+    pub recommended_keep_alive: &'static str,
+    pub recommended_kv_quant: &'static str,
     pub max_tools_per_turn: usize,
     pub min_free_ram_mb: u64,
     pub is_tight_12b_plus: bool,
@@ -96,14 +283,31 @@ pub fn build_model_profile_with_cores(
     let lower = model_id.to_ascii_lowercase();
     let supports_think_param =
         lower.contains("qwen3") || lower.contains("deepseek-r1") || lower.contains("qwq");
+    let tier = infer_model_tier(model_id, size_bytes);
     let is_tight_12b_plus = size_bytes.unwrap_or(0) >= 6_800_000_000 && usable_ram_mb <= 16_500;
     let num_thread = physical_cores.clamp(2, 16);
 
+    let (recommended_keep_alive, recommended_kv_quant) = match tier {
+        ModelTier::Micro | ModelTier::Mid => ("15m", "q8_0"),
+        ModelTier::Heavy | ModelTier::Ultra => {
+            if usable_ram_mb <= 16_500 {
+                ("5m", "q4_0")
+            } else {
+                ("5m", "q8_0")
+            }
+        }
+    };
+
     if is_tight_12b_plus {
         ModelProfile {
+            tier,
             supports_think_param,
             recommended_num_ctx: 4096,
             recommended_num_predict: 2048,
+            recommended_num_keep: 420,
+            use_mmap: true,
+            recommended_keep_alive,
+            recommended_kv_quant,
             max_tools_per_turn: 4,
             min_free_ram_mb: 8500,
             is_tight_12b_plus: true,
@@ -115,9 +319,14 @@ pub fn build_model_profile_with_cores(
         }
     } else {
         ModelProfile {
+            tier,
             supports_think_param,
             recommended_num_ctx: 8192,
             recommended_num_predict: 4096,
+            recommended_num_keep: 420,
+            use_mmap: true,
+            recommended_keep_alive,
+            recommended_kv_quant,
             max_tools_per_turn: 6,
             min_free_ram_mb: 6500,
             is_tight_12b_plus: false,
@@ -497,6 +706,53 @@ mod tests {
         assert_eq!(qwen.min_free_ram_mb, 6500);
         assert_eq!(qwen.num_batch, 512);
         assert_eq!(qwen.num_thread, 8);
+        assert_eq!(qwen.tier, ModelTier::Mid);
+        assert_eq!(qwen.recommended_keep_alive, "15m");
+        assert_eq!(qwen.recommended_kv_quant, "q8_0");
+        assert_eq!(gemma.tier, ModelTier::Heavy);
+        assert_eq!(gemma.recommended_keep_alive, "5m");
+        assert_eq!(gemma.recommended_kv_quant, "q4_0");
+        assert!(gemma.use_mmap);
+    }
+
+    #[test]
+    fn exact_kv_bytes_formula_matches_llama31_8b_spec() {
+        let model_info = serde_json::json!({
+            "llama.block_count": 32,
+            "llama.attention.head_count": 32,
+            "llama.attention.head_count_kv": 8,
+            "llama.attention.key_length": 128,
+            "llama.context_length": 131072
+        });
+        let arch = parse_kv_architecture(&model_info).unwrap();
+        assert_eq!(arch.n_layers, 32);
+        assert_eq!(arch.n_kv_heads, 8);
+        assert_eq!(arch.head_dim, 128);
+
+        let bpt_q8 = exact_kv_bytes_per_token(&arch, "q8_0");
+        assert_eq!(bpt_q8, 65_536);
+        assert_eq!(bpt_q8 * 32_768, 2 * 1024 * 1024 * 1024); // 2.0 GiB @ 32K
+        assert_eq!(exact_kv_bytes_per_token(&arch, "q4_0"), 32_768);
+        assert_eq!(exact_kv_bytes_per_token(&arch, "f16"), 131_072);
+    }
+
+    #[test]
+    fn compute_optimal_num_ctx_scales_across_3b_9b_12b_32b() {
+        let arch_3b = KvArchitecture { n_layers: 28, n_kv_heads: 4, head_dim: 128, max_model_ctx: 32_768 };
+        let ctx_3b = compute_optimal_num_ctx(Some(&arch_3b), Some(2_000_000_000), 12_000, "q8_0");
+        assert_eq!(ctx_3b, 32_768);
+
+        let arch_9b = KvArchitecture { n_layers: 32, n_kv_heads: 8, head_dim: 128, max_model_ctx: 32_768 };
+        let ctx_9b = compute_optimal_num_ctx(Some(&arch_9b), Some(5_800_000_000), 10_500, "q8_0");
+        assert!(ctx_9b >= 8_192);
+
+        let arch_12b = KvArchitecture { n_layers: 48, n_kv_heads: 8, head_dim: 128, max_model_ctx: 32_768 };
+        let ctx_12b = compute_optimal_num_ctx(Some(&arch_12b), Some(7_600_000_000), 10_500, "q4_0");
+        assert!((2_048..=16_384).contains(&ctx_12b));
+
+        let arch_32b = KvArchitecture { n_layers: 64, n_kv_heads: 8, head_dim: 128, max_model_ctx: 32_768 };
+        let ctx_32b = compute_optimal_num_ctx(Some(&arch_32b), Some(19_000_000_000), 14_028, "q4_0");
+        assert_eq!(ctx_32b, 2_048);
     }
 
     #[test]
