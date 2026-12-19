@@ -288,7 +288,7 @@ fn draw_empty_home_state(
         } else {
             colors::TEXT_PRIMARY
         };
-        draw_card(hdc, &card_rect, theme.brush_card, border);
+        draw_brutalist_card(hdc, &card_rect, theme.brush_card, border, 3, 4, theme);
         draw_text_wrapped(
             hdc,
             &RECT {
@@ -314,9 +314,9 @@ fn draw_empty_home_state(
                 hdc,
                 btn_rect,
                 &btn_lbl,
-                theme.brush_bg,
-                theme.brush_green,
-                colors::ACCENT_GREEN,
+                theme.brush_lime,
+                theme.brush_black,
+                colors::TEXT_DARK,
                 theme,
                 HitAction::RunCalibration,
                 state.hovered_action.as_ref(),
@@ -455,37 +455,39 @@ fn draw_bubble(
     };
     let (bg, left_accent) = match bubble.role {
         BubbleRole::User => (theme.brush_user_bubble, theme.brush_blue),
-        BubbleRole::Assistant => (theme.brush_card, theme.brush_green),
+        BubbleRole::Assistant => (theme.brush_card, theme.brush_lime),
         BubbleRole::SystemNotice => (theme.brush_card, theme.brush_yellow),
     };
-    draw_brutalist_card(hdc, &card_rect, bg, theme.brush_border, 2, 2, theme);
+    draw_brutalist_card(hdc, &card_rect, bg, theme.brush_border, 2, 4, theme);
     let accent_bar = RECT {
         left: card_rect.left + 2,
         top: card_rect.top + 2,
-        right: card_rect.left + 6,
+        right: card_rect.left + 8,
         bottom: card_rect.bottom - 2,
     };
     fill_rect(hdc, &accent_bar, left_accent);
 
-    let mut cy = y + 14;
-    let (role_label, role_color) = match bubble.role {
-        BubbleRole::User => (state.user_name.as_str(), colors::ACCENT_BLUE),
-        BubbleRole::Assistant => ("Raksaka", colors::ACCENT_GREEN),
-        BubbleRole::SystemNotice => ("Sistem", colors::ACCENT_YELLOW),
+    let mut cy = y + 12;
+    let (role_label, role_bg, role_fg) = match bubble.role {
+        BubbleRole::User => ("USER", theme.brush_blue, colors::TEXT_DARK),
+        BubbleRole::Assistant => ("RAKSAKA", theme.brush_lime, colors::TEXT_DARK),
+        BubbleRole::SystemNotice => ("SISTEM", theme.brush_yellow, colors::TEXT_DARK),
     };
-    let role_w = measure_button_width(hdc, theme.font_ui_bold, role_label, 4);
-    draw_text_line(
+    let role_w = measure_button_width(hdc, theme.font_ui_small_bold, role_label, 10);
+    let role_rect = RECT {
+        left: x + inner_pad,
+        top: cy,
+        right: x + inner_pad + role_w,
+        bottom: cy + 20,
+    };
+    crate::widgets::draw_solid_badge(
         hdc,
-        &RECT {
-            left: x + inner_pad,
-            top: cy,
-            right: x + inner_pad + role_w,
-            bottom: cy + 20,
-        },
+        role_rect,
         role_label,
-        theme.font_ui_bold,
-        role_color,
-        false,
+        role_bg,
+        theme.brush_black,
+        role_fg,
+        theme,
     );
 
     if let Some(audit) = &bubble.audit_result {
@@ -566,10 +568,10 @@ fn draw_bubble(
         draw_brutalist_card(
             hdc,
             &pill_rect,
-            theme.brush_bg,
             theme.brush_yellow,
+            theme.brush_black,
             2,
-            0,
+            3,
             theme,
         );
         draw_text_line(
@@ -581,8 +583,8 @@ fn draw_bubble(
                 bottom: pill_rect.bottom,
             },
             &pill_text,
-            theme.font_ui_small,
-            colors::ACCENT_YELLOW,
+            theme.font_ui_small_bold,
+            colors::TEXT_DARK,
             true,
         );
         push_clipped_hit(
@@ -850,7 +852,7 @@ fn draw_approval_card(
         right: x + w,
         bottom: y + total_h,
     };
-    draw_brutalist_card(hdc, &rect, theme.brush_card, theme.brush_yellow, 2, 3, theme);
+    draw_brutalist_card(hdc, &rect, theme.brush_card, theme.brush_yellow, 3, 4, theme);
 
     draw_text_line(
         hdc,

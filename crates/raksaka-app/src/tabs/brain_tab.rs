@@ -5,8 +5,8 @@ use crate::app_state::{AppState, HitAction, HitTarget};
 use crate::theme::{colors, ThemeResources};
 use crate::widgets::status_strip::HEADER_TOTAL_HEIGHT;
 use crate::widgets::{
-    draw_brutalist_card, draw_button, draw_card, draw_disabled_button, draw_status_badge,
-    draw_text_line, draw_text_line_flags, measure_button_width,
+    draw_brutalist_card, draw_button, draw_card, draw_disabled_button, draw_solid_badge,
+    draw_status_badge, draw_text_line, draw_text_line_flags, measure_button_width,
 };
 
 pub fn draw_brain_tab(
@@ -27,7 +27,7 @@ pub fn draw_brain_tab(
         right: width - pad,
         bottom: y + 112,
     };
-    draw_brutalist_card(hdc, &cal_rect, theme.brush_card, theme.brush_border, 2, 2, theme);
+    draw_brutalist_card(hdc, &cal_rect, theme.brush_card, theme.brush_yellow, 3, 4, theme);
 
     draw_text_line_flags(
         hdc,
@@ -139,9 +139,9 @@ pub fn draw_brain_tab(
             hdc,
             cal_btn_rect,
             &cal_lbl,
-            theme.brush_bg,
-            theme.brush_green,
-            colors::ACCENT_GREEN,
+            theme.brush_lime,
+            theme.brush_black,
+            colors::TEXT_DARK,
             theme,
             HitAction::RunCalibration,
             state.hovered_action.as_ref(),
@@ -156,9 +156,9 @@ pub fn draw_brain_tab(
         hdc,
         RECT { left: bx, top: btn_y, right: bx + reprobe_w, bottom: btn_y + btn_h },
         reprobe_lbl,
-        theme.brush_bg,
-        theme.brush_border,
-        colors::ACCENT_BLUE,
+        theme.brush_blue,
+        theme.brush_black,
+        colors::TEXT_DARK,
         theme,
         HitAction::ReprobeSkills,
         state.hovered_action.as_ref(),
@@ -168,25 +168,27 @@ pub fn draw_brain_tab(
 
     if state.opt_env_optimized {
         let opt_lbl = "✓ Env Ollama Optimal";
-        let opt_w = measure_button_width(hdc, theme.font_ui_small, opt_lbl, 10);
-        draw_status_badge(
+        let opt_w = measure_button_width(hdc, theme.font_ui_small_bold, opt_lbl, 10);
+        draw_solid_badge(
             hdc,
             RECT { left: bx, top: btn_y, right: bx + opt_w, bottom: btn_y + btn_h },
             opt_lbl,
-            colors::ACCENT_GREEN,
+            theme.brush_lime,
+            theme.brush_black,
+            colors::TEXT_DARK,
             theme,
         );
         bx += opt_w + 8;
     } else {
         let opt_lbl = "⚡ Terapkan Optimasi Ollama";
-        let opt_w = measure_button_width(hdc, theme.font_ui_small, opt_lbl, 10);
+        let opt_w = measure_button_width(hdc, theme.font_ui_small_bold, opt_lbl, 10);
         draw_button(
             hdc,
             RECT { left: bx, top: btn_y, right: bx + opt_w, bottom: btn_y + btn_h },
             opt_lbl,
-            theme.brush_bg,
-            theme.brush_green,
-            colors::ACCENT_GREEN,
+            theme.brush_lime,
+            theme.brush_black,
+            colors::TEXT_DARK,
             theme,
             HitAction::ApplyOllamaEnvOptimization,
             state.hovered_action.as_ref(),
@@ -218,7 +220,7 @@ pub fn draw_brain_tab(
         right: width - pad,
         bottom: (height - 14).max(y + 120),
     };
-    draw_brutalist_card(hdc, &list_rect, theme.brush_card, theme.brush_border, 2, 2, theme);
+    draw_brutalist_card(hdc, &list_rect, theme.brush_card, theme.brush_violet, 3, 4, theme);
 
     let repair_lbl = if state.cli_repair_active {
         format!("{} Memperbaiki CLI{}", state.spinner_char(), state.dots())
@@ -256,9 +258,9 @@ pub fn draw_brain_tab(
             hdc,
             repair_rect,
             &repair_lbl,
-            theme.brush_bg,
             theme.brush_yellow,
-            colors::ACCENT_YELLOW,
+            theme.brush_black,
+            colors::TEXT_DARK,
             theme,
             HitAction::RepairMissingClis,
             state.hovered_action.as_ref(),
@@ -317,21 +319,35 @@ pub fn draw_brain_tab(
             true,
         );
 
-        let cli_fg = if cli_lbl.eq_ignore_ascii_case("Ready") {
-            colors::ACCENT_GREEN
-        } else if cli_lbl.eq_ignore_ascii_case("No Vision") {
-            colors::TEXT_SECONDARY
-        } else {
-            colors::ACCENT_YELLOW
-        };
-
         let cli_rect = RECT {
             left: row_rect.right - toggle_w - cli_w - 20,
             top: row_rect.top + 4,
             right: row_rect.right - toggle_w - 20,
             bottom: row_rect.bottom - 4,
         };
-        draw_status_badge(hdc, cli_rect, cli_lbl, cli_fg, theme);
+        if cli_lbl.eq_ignore_ascii_case("Ready") {
+            draw_solid_badge(
+                hdc,
+                cli_rect,
+                cli_lbl,
+                theme.brush_lime,
+                theme.brush_black,
+                colors::TEXT_DARK,
+                theme,
+            );
+        } else if cli_lbl.eq_ignore_ascii_case("No Vision") {
+            draw_status_badge(hdc, cli_rect, cli_lbl, colors::TEXT_SECONDARY, theme);
+        } else {
+            draw_solid_badge(
+                hdc,
+                cli_rect,
+                cli_lbl,
+                theme.brush_yellow,
+                theme.brush_black,
+                colors::TEXT_DARK,
+                theme,
+            );
+        }
 
         draw_button(
             hdc,
@@ -342,9 +358,9 @@ pub fn draw_brain_tab(
                 bottom: row_rect.bottom - 3,
             },
             toggle_lbl,
-            theme.brush_card,
-            if skill.enabled { theme.brush_green } else { theme.brush_border },
-            if skill.enabled { colors::ACCENT_GREEN } else { colors::TEXT_SECONDARY },
+            if skill.enabled { theme.brush_blue } else { theme.brush_card },
+            if skill.enabled { theme.brush_black } else { theme.brush_border },
+            if skill.enabled { colors::TEXT_DARK } else { colors::TEXT_SECONDARY },
             theme,
             HitAction::ToggleSkill(skill.id.clone()),
             state.hovered_action.as_ref(),

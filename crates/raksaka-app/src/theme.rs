@@ -26,23 +26,29 @@ pub mod colors {
 
     pub const BG_PRIMARY: COLORREF = rgb(0x0D, 0x0F, 0x14); // #0D0F14
     pub const BG_CARD: COLORREF = rgb(0x16, 0x1A, 0x23); // #161A23
-    pub const BG_COMPOSER: COLORREF = rgb(0x1B, 0x20, 0x2C); // #1B202C
+    pub const BG_COMPOSER: COLORREF = rgb(0x16, 0x1B, 0x26); // #161B26
     pub const BG_USER_BUBBLE: COLORREF = rgb(0x19, 0x21, 0x30);
-    pub const BG_BUTTON: COLORREF = rgb(0x1B, 0x20, 0x2C); // #1B202C
-    pub const BG_BUTTON_HOVER: COLORREF = rgb(0x24, 0x2B, 0x3B); // #242B3B
-    pub const BG_DISABLED: COLORREF = rgb(0x12, 0x15, 0x1C); // #12151C
+    pub const BG_BUTTON: COLORREF = rgb(0x1D, 0x22, 0x30); // #1D2230
+    pub const BG_BUTTON_HOVER: COLORREF = rgb(0x2A, 0x32, 0x45); // #2A3245
+    pub const BG_DISABLED: COLORREF = rgb(0x1D, 0x22, 0x30); // #1D2230
     pub const BG_BADGE: COLORREF = rgb(0x14, 0x18, 0x21); // #141821
-    pub const BG_SHADOW: COLORREF = rgb(0x04, 0x05, 0x07); // #040507
+    pub const BG_SHADOW: COLORREF = rgb(0x00, 0x00, 0x00); // #000000 (Pure Black Hard Shadow)
     pub const BORDER: COLORREF = rgb(0x2E, 0x37, 0x48); // #2E3748
-    pub const BORDER_DISABLED: COLORREF = rgb(0x20, 0x26, 0x33); // #202633
+    pub const BORDER_DARK: COLORREF = rgb(0x09, 0x09, 0x0B); // #09090B (Jet Black Border)
+    pub const BORDER_DISABLED: COLORREF = rgb(0x26, 0x2C, 0x3D); // #262C3D
     pub const TEXT_PRIMARY: COLORREF = rgb(0xE6, 0xEA, 0xF0); // #E6EAF0
-    pub const TEXT_SECONDARY: COLORREF = rgb(0x8B, 0x94, 0x9E); // #8B949E
+    pub const TEXT_SECONDARY: COLORREF = rgb(0x94, 0xA3, 0xB8); // #94A3B8
     pub const TEXT_DISABLED: COLORREF = rgb(0x52, 0x5A, 0x65); // #525A65
+    pub const TEXT_DARK: COLORREF = rgb(0x09, 0x09, 0x0B); // #09090B (Jet Black on vibrant fills)
+    pub const TEXT_WHITE: COLORREF = rgb(0xFF, 0xFF, 0xFF); // #FFFFFF (Crisp White on violet/red)
     pub const BG_CODE: COLORREF = rgb(0x09, 0x0B, 0x0F); // #090B0F
+    pub const ACCENT_LIME: COLORREF = rgb(0xA3, 0xE6, 0x35); // #A3E635 (Acid Lime)
     pub const ACCENT_GREEN: COLORREF = rgb(0x22, 0xC5, 0x5E); // #22C55E (Acid Emerald)
-    pub const ACCENT_YELLOW: COLORREF = rgb(0xF5, 0x9E, 0x0B); // #F59E0B (Electric Amber)
-    pub const ACCENT_RED: COLORREF = rgb(0xF4, 0x3F, 0x5E); // #F43F5E (Coral Red)
+    pub const ACCENT_YELLOW: COLORREF = rgb(0xFA, 0xCC, 0x15); // #FACC15 (Vibrant Yellow)
+    pub const ACCENT_RED: COLORREF = rgb(0xF4, 0x3F, 0x5E); // #F43F5E (Hot Coral/Red)
+    pub const ACCENT_CORAL: COLORREF = rgb(0xFB, 0x71, 0x85); // #FB7185 (Hot Coral)
     pub const ACCENT_BLUE: COLORREF = rgb(0x38, 0xBD, 0xF8); // #38BDF8 (Cyber Cyan)
+    pub const ACCENT_VIOLET: COLORREF = rgb(0xA8, 0x55, 0xF7); // #A855F7 (Electric Violet)
     pub const INLINE_CODE: COLORREF = rgb(0x7D, 0xD3, 0xFC); // #7DD3FC
 }
 
@@ -158,11 +164,15 @@ pub struct ThemeResources {
     pub brush_shadow: HBRUSH,
     pub brush_code: HBRUSH,
     pub brush_border: HBRUSH,
+    pub brush_black: HBRUSH,
     pub brush_border_disabled: HBRUSH,
+    pub brush_lime: HBRUSH,
     pub brush_green: HBRUSH,
     pub brush_yellow: HBRUSH,
     pub brush_red: HBRUSH,
+    pub brush_coral: HBRUSH,
     pub brush_blue: HBRUSH,
+    pub brush_violet: HBRUSH,
 
     pub pen_border: HPEN,
     pub pen_green: HPEN,
@@ -170,10 +180,11 @@ pub struct ThemeResources {
     pub pen_red: HPEN,
     pub pen_blue: HPEN,
 
-    pub font_ui: HFONT,       // Segoe UI 10.5pt
-    pub font_ui_bold: HFONT,  // Segoe UI 10.5pt Bold
-    pub font_ui_small: HFONT, // Segoe UI 9pt
-    pub font_code: HFONT,     // Cascadia Mono / Consolas 10pt
+    pub font_ui: HFONT,            // Segoe UI 10.5pt
+    pub font_ui_bold: HFONT,       // Segoe UI 10.5pt Bold
+    pub font_ui_small: HFONT,      // Segoe UI 9pt Semibold
+    pub font_ui_small_bold: HFONT, // Segoe UI 9pt Bold
+    pub font_code: HFONT,          // Cascadia Mono / Consolas 10pt
 
     pub banner: Option<PremultipliedDib>,
     pub icon_verified_grey: Option<PremultipliedDib>,
@@ -250,11 +261,15 @@ impl ThemeResources {
                 brush_shadow: CreateSolidBrush(colors::BG_SHADOW),
                 brush_code: CreateSolidBrush(colors::BG_CODE),
                 brush_border: CreateSolidBrush(colors::BORDER),
+                brush_black: CreateSolidBrush(colors::BORDER_DARK),
                 brush_border_disabled: CreateSolidBrush(colors::BORDER_DISABLED),
+                brush_lime: CreateSolidBrush(colors::ACCENT_LIME),
                 brush_green: CreateSolidBrush(colors::ACCENT_GREEN),
                 brush_yellow: CreateSolidBrush(colors::ACCENT_YELLOW),
                 brush_red: CreateSolidBrush(colors::ACCENT_RED),
+                brush_coral: CreateSolidBrush(colors::ACCENT_CORAL),
                 brush_blue: CreateSolidBrush(colors::ACCENT_BLUE),
+                brush_violet: CreateSolidBrush(colors::ACCENT_VIOLET),
 
                 pen_border: CreatePen(PS_SOLID, 1, colors::BORDER),
                 pen_green: CreatePen(PS_SOLID, 1, colors::ACCENT_GREEN),
@@ -310,6 +325,22 @@ impl ThemeResources {
                     DEFAULT_PITCH.0 as u32 | FF_DONTCARE.0 as u32,
                     PCWSTR(segoe.as_ptr()),
                 ),
+                font_ui_small_bold: CreateFontW(
+                    h_small,
+                    0,
+                    0,
+                    0,
+                    FW_BOLD.0 as i32,
+                    0,
+                    0,
+                    0,
+                    DEFAULT_CHARSET.0 as u32,
+                    OUT_DEFAULT_PRECIS.0 as u32,
+                    CLIP_DEFAULT_PRECIS.0 as u32,
+                    CLEARTYPE_QUALITY.0 as u32,
+                    DEFAULT_PITCH.0 as u32 | FF_DONTCARE.0 as u32,
+                    PCWSTR(segoe.as_ptr()),
+                ),
                 font_code,
                 banner: PremultipliedDib::from_png(BANNER_PNG_BYTES, 440, 195),
                 icon_verified_grey: PremultipliedDib::from_png(VERIFIED_GREY_PNG, badge_px, badge_px),
@@ -353,11 +384,15 @@ impl Drop for ThemeResources {
             let _ = DeleteObject(self.brush_shadow);
             let _ = DeleteObject(self.brush_code);
             let _ = DeleteObject(self.brush_border);
+            let _ = DeleteObject(self.brush_black);
             let _ = DeleteObject(self.brush_border_disabled);
+            let _ = DeleteObject(self.brush_lime);
             let _ = DeleteObject(self.brush_green);
             let _ = DeleteObject(self.brush_yellow);
             let _ = DeleteObject(self.brush_red);
+            let _ = DeleteObject(self.brush_coral);
             let _ = DeleteObject(self.brush_blue);
+            let _ = DeleteObject(self.brush_violet);
 
             let _ = DeleteObject(self.pen_border);
             let _ = DeleteObject(self.pen_green);
@@ -368,6 +403,7 @@ impl Drop for ThemeResources {
             let _ = DeleteObject(self.font_ui);
             let _ = DeleteObject(self.font_ui_bold);
             let _ = DeleteObject(self.font_ui_small);
+            let _ = DeleteObject(self.font_ui_small_bold);
             let _ = DeleteObject(self.font_code);
         }
     }

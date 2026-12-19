@@ -58,6 +58,15 @@ pub fn draw_brutalist_card(
             };
             let _ = FrameRect(hdc, &inner, border);
         }
+        if border_px >= 3 && rect.right - rect.left > 4 && rect.bottom - rect.top > 4 {
+            let inner2 = RECT {
+                left: rect.left + 2,
+                top: rect.top + 2,
+                right: rect.right - 2,
+                bottom: rect.bottom - 2,
+            };
+            let _ = FrameRect(hdc, &inner2, border);
+        }
     }
 }
 
@@ -203,9 +212,12 @@ pub fn draw_button(
     hits: &mut Vec<HitTarget>,
 ) {
     let is_hovered = hovered_action == Some(&action);
-    let fill = if is_hovered {
+    let is_neutral = bg_brush == theme.brush_bg
+        || bg_brush == theme.brush_card
+        || bg_brush == theme.brush_button;
+    let fill = if is_hovered && is_neutral {
         theme.brush_button_hover
-    } else if bg_brush == theme.brush_bg || bg_brush == theme.brush_card {
+    } else if is_neutral {
         theme.brush_button
     } else {
         bg_brush
@@ -215,16 +227,56 @@ pub fn draw_button(
     } else {
         border_brush
     };
-    let shadow_px = if is_hovered { 3 } else { 2 };
-    draw_brutalist_card(hdc, &rect, fill, border, 2, shadow_px, theme);
-    draw_text_centered(hdc, &rect, label, theme.font_ui_small, text_color);
+    let (draw_rect, shadow_px) = if is_hovered {
+        (
+            RECT {
+                left: rect.left + 2,
+                top: rect.top + 2,
+                right: rect.right + 2,
+                bottom: rect.bottom + 2,
+            },
+            2,
+        )
+    } else {
+        (rect, 4)
+    };
+    draw_brutalist_card(hdc, &draw_rect, fill, border, 2, shadow_px, theme);
+    draw_text_centered(
+        hdc,
+        &draw_rect,
+        label,
+        theme.font_ui_small_bold,
+        text_color,
+    );
     hits.push(HitTarget { rect, action });
 }
 
-/// Non-interactive dimmed button (no HitTarget registered, IDC_ARROW cursor).
+/// Non-interactive dimmed button (flat #1D2230, 0px shadow, no HitTarget).
 pub fn draw_disabled_button(hdc: HDC, rect: RECT, label: &str, theme: &ThemeResources) {
-    draw_card(hdc, &rect, theme.brush_disabled, theme.brush_border_disabled);
+    draw_brutalist_card(
+        hdc,
+        &rect,
+        theme.brush_disabled,
+        theme.brush_border_disabled,
+        1,
+        0,
+        theme,
+    );
     draw_text_centered(hdc, &rect, label, theme.font_ui_small, colors::TEXT_DISABLED);
+}
+
+/// Solid colorful Neo-Brutalist badge (2px crisp border, 0px shadow, no HitTarget).
+pub fn draw_solid_badge(
+    hdc: HDC,
+    rect: RECT,
+    label: &str,
+    bg_brush: HBRUSH,
+    border_brush: HBRUSH,
+    text_color: COLORREF,
+    theme: &ThemeResources,
+) {
+    draw_brutalist_card(hdc, &rect, bg_brush, border_brush, 2, 0, theme);
+    draw_text_centered(hdc, &rect, label, theme.font_ui_small_bold, text_color);
 }
 
 /// Flat non-clickable status badge (no raised button border, no HitTarget).
@@ -235,8 +287,16 @@ pub fn draw_status_badge(
     text_color: COLORREF,
     theme: &ThemeResources,
 ) {
-    fill_rect(hdc, &rect, theme.brush_badge);
-    draw_text_centered(hdc, &rect, label, theme.font_ui_small, text_color);
+    draw_brutalist_card(
+        hdc,
+        &rect,
+        theme.brush_badge,
+        theme.brush_border,
+        2,
+        0,
+        theme,
+    );
+    draw_text_centered(hdc, &rect, label, theme.font_ui_small_bold, text_color);
 }
 
 pub fn color_for_health(level: raksaka_core::events::HealthLevel) -> COLORREF {

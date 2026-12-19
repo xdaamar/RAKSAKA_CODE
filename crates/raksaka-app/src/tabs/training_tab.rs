@@ -6,7 +6,7 @@ use crate::theme::{colors, ThemeResources};
 use crate::widgets::charts::draw_btop_segmented_bar;
 use crate::widgets::status_strip::HEADER_TOTAL_HEIGHT;
 use crate::widgets::{
-    draw_brutalist_card, draw_button, draw_card, draw_disabled_button, draw_status_badge,
+    draw_brutalist_card, draw_button, draw_card, draw_disabled_button, draw_solid_badge,
     draw_text_line, draw_text_line_flags, measure_button_width,
 };
 
@@ -35,7 +35,7 @@ pub fn draw_training_tab(
         right: pad + left_w,
         bottom: top_y + body_h,
     };
-    draw_brutalist_card(hdc, &roster_rect, theme.brush_card, theme.brush_border, 2, 2, theme);
+    draw_brutalist_card(hdc, &roster_rect, theme.brush_card, theme.brush_violet, 3, 4, theme);
 
     let ref_lbl = if state.models_scanning {
         format!("{} Memindai{}", state.spinner_char(), state.dots())
@@ -69,9 +69,9 @@ pub fn draw_training_tab(
             hdc,
             ref_rect,
             &ref_lbl,
-            theme.brush_bg,
-            theme.brush_border,
-            colors::ACCENT_BLUE,
+            theme.brush_blue,
+            theme.brush_black,
+            colors::TEXT_DARK,
             theme,
             HitAction::RefreshModels,
             state.hovered_action.as_ref(),
@@ -185,7 +185,15 @@ pub fn draw_training_tab(
                 bottom: card.bottom - 4,
             };
             if is_active {
-                draw_status_badge(hdc, act_rect, act_lbl, colors::ACCENT_GREEN, theme);
+                draw_solid_badge(
+                    hdc,
+                    act_rect,
+                    act_lbl,
+                    theme.brush_lime,
+                    theme.brush_black,
+                    colors::TEXT_DARK,
+                    theme,
+                );
             } else {
                 draw_button(
                     hdc,
@@ -202,7 +210,7 @@ pub fn draw_training_tab(
             }
 
             let tgt_lbl = if is_target { "● Target Training" } else { "Target Training" };
-            let tgt_w = measure_button_width(hdc, theme.font_ui_small, tgt_lbl, 8);
+            let tgt_w = measure_button_width(hdc, theme.font_ui_small_bold, tgt_lbl, 8);
             let tgt_rect = RECT {
                 left: card.left + 16 + act_w,
                 top: card.bottom - 24,
@@ -210,7 +218,15 @@ pub fn draw_training_tab(
                 bottom: card.bottom - 4,
             };
             if is_target {
-                draw_status_badge(hdc, tgt_rect, tgt_lbl, colors::ACCENT_BLUE, theme);
+                draw_solid_badge(
+                    hdc,
+                    tgt_rect,
+                    tgt_lbl,
+                    theme.brush_violet,
+                    theme.brush_black,
+                    colors::TEXT_WHITE,
+                    theme,
+                );
             } else {
                 draw_button(
                     hdc,
@@ -240,7 +256,7 @@ pub fn draw_training_tab(
         right: right_x + right_w,
         bottom: top_y + top_panel_h,
     };
-    draw_brutalist_card(hdc, &adv_rect, theme.brush_card, theme.brush_border, 2, 2, theme);
+    draw_brutalist_card(hdc, &adv_rect, theme.brush_card, theme.brush_blue, 3, 4, theme);
 
     let scan_lbl = "Scan Proses";
     let scan_w = measure_button_width(hdc, theme.font_ui_small, scan_lbl, 10);
@@ -266,9 +282,9 @@ pub fn draw_training_tab(
             bottom: adv_rect.top + 30,
         },
         scan_lbl,
-        theme.brush_bg,
-        theme.brush_border,
-        colors::ACCENT_BLUE,
+        theme.brush_blue,
+        theme.brush_black,
+        colors::TEXT_DARK,
         theme,
         HitAction::RefreshProcesses,
         state.hovered_action.as_ref(),
@@ -350,7 +366,15 @@ pub fn draw_training_tab(
                 right: prow.right - 6,
                 bottom: prow.bottom - 2,
             };
-            draw_status_badge(hdc, badge_rect, badge_lbl, colors::ACCENT_BLUE, theme);
+            draw_solid_badge(
+                hdc,
+                badge_rect,
+                badge_lbl,
+                theme.brush_yellow,
+                theme.brush_black,
+                colors::TEXT_DARK,
+                theme,
+            );
         } else {
             draw_card(hdc, &prow, theme.brush_bg, theme.brush_border);
 
@@ -473,22 +497,22 @@ pub fn draw_training_tab(
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
     );
 
-    let (act_lbl, act_col, act_border, act) = if state.training_in_progress {
+    let (act_lbl, act_bg, act_col, act) = if state.training_in_progress {
         (
             "✕ Batalkan Training",
-            colors::ACCENT_RED,
             theme.brush_red,
+            colors::TEXT_WHITE,
             HitAction::CancelTraining,
         )
     } else {
         (
             "⚡ Mulai Training & Kalibrasi",
-            colors::ACCENT_GREEN,
-            theme.brush_green,
+            theme.brush_lime,
+            colors::TEXT_DARK,
             HitAction::StartTraining,
         )
     };
-    let act_w = measure_button_width(hdc, theme.font_ui_small, act_lbl, 12);
+    let act_w = measure_button_width(hdc, theme.font_ui_small_bold, act_lbl, 14);
     draw_button(
         hdc,
         RECT {
@@ -498,8 +522,8 @@ pub fn draw_training_tab(
             bottom: train_rect.top + 76,
         },
         act_lbl,
-        theme.brush_bg,
-        act_border,
+        act_bg,
+        theme.brush_black,
         act_col,
         theme,
         act,
