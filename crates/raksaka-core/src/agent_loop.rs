@@ -1506,6 +1506,14 @@ impl AgentEngine {
                     .to_string(),
             );
             for skill_id in &route.active_skills {
+                if let Some(manifest) = self.manifests.iter().find(|m| &m.id == skill_id) {
+                    if !manifest.raw_body.trim().is_empty() {
+                        addendum_parts.push(format!(
+                            "[MICRO_SKILL:{skill_id}]\n{}",
+                            manifest.raw_body.trim()
+                        ));
+                    }
+                }
                 if let Ok(corrs) = self.memory.get_skill_corrections(skill_id) {
                     for c in corrs.into_iter().take(2) {
                         addendum_parts.push(format!("[FIX:{skill_id}] {}", c.fix_instruction));
@@ -1524,8 +1532,19 @@ impl AgentEngine {
             }
         }
 
+        // Live episodic learning: detect user corrections and persist to SQLite (best-effort).
+        if let Some(marker) = detect_user_correction(&user_text) {
+            let _ = self.memory.distill_and_insert_lesson(
+                "*",
+                "user_correction",
+                marker,
+                &user_text,
+            );
+        }
+
         let index0_system = if self.active_provider == LocalProvider::Ollama && self.active_is_trained {
-            "RAKSAKA_BAKED_SYSTEM_INDEX_0".to_string()
+            // Leave empty so Ollama uses its baked Modelfile SYSTEM prompt untouched.
+            String::new()
         } else {
             let tpl = load_builtin_core_prompt(Some(&self.config.rules_path))
                 .unwrap_or_else(|_| CalibrationConfig::default().system_prompt);
@@ -1537,6 +1556,8 @@ impl AgentEngine {
 
         // 4. Agentic Loop (LLM Stream <-> Tool Execution + Anti-Cutoff Auto-Continue)
         let mut auto_continues: u8 = 0;
+        let mut full_turn_answer = String::new();
+        let mut had_tool_error: Option<(String, String)> = None;
         let history_budget_55 = ((effective_num_ctx as f32) * 0.55) as u32;
         for _step in 0..8 {
             let Some(turn) = &self.active_turn else { break };
@@ -1732,22 +1753,12 @@ impl AgentEngine {
             }
 
             if step_tool_calls.is_empty() {
+                full_turn_answer = append_continuation(&full_turn_answer, &step_answer);
                 if last_done_reason.as_deref() == Some("length") && auto_continues < 1 {
                     auto_continues += 1;
                     self.emit_log("INFO", "LLM", "done_reason=length — auto-continuing response")
                         .await;
-                    let _ = self
-                .event_tx
-                .send(EngineEvent::ProcessingStage {
-                    block: 2,
-                    total_blocks: 3,
-                    label: "Block 2/3: Eksekusi Terarah".to_string(),
-                })
-                .await;
-
-            // Stage-boundary pruning: compact older completed tool outputs before adding new step outputs
-            history = compact_old_tool_outputs(&history);
-            history.push(PromptMessage::assistant(&step_answer));
+                    history.push(PromptMessage::assistant(&step_answer));
                     history.push(PromptMessage::user(
                         "Lanjutkan jawabanmu tepat dari kata terakhir tanpa mengulang.",
                     ));
@@ -1768,7 +1779,7 @@ impl AgentEngine {
                     .as_ref()
                     .map(|t| (t.active_skills.clone(), t.partial_thinking.clone()))
                     .unwrap_or_default();
-                let audit = SkillAuditVerifier::verify(&step_answer, &actual_skills);
+                let audit = SkillAuditVerifier::verify(&full_turn_answer, &actual_skills);
                 let audit_match = audit.status == AuditStatus::Verified;
                 let audit_status_str = match audit.status {
                     AuditStatus::Verified => "Verified",
@@ -1783,7 +1794,7 @@ impl AgentEngine {
                     &StoredMessage {
                         id: 0,
                         role: "assistant".to_string(),
-                        raw_content: step_answer.clone(),
+                        raw_content: full_turn_answer.clone(),
                         thinking_content: full_thinking,
                         thinking_duration_ms: think_elapsed_ms,
                         thinking_tokens: think_tokens,
@@ -1842,6 +1853,26 @@ impl AgentEngine {
                             t.idempotency
                                 .record_execution(&tool_name, &norm_args, &summary, true);
                         }
+                        if let Some((prev_tool, prev_err)) = had_tool_error.take() {
+                            let fix_line = format!(
+                                "Recovered from {prev_tool} error by succeeding with {tool_name}."
+                            );
+                            if route.active_skills.is_empty() {
+                                let _ = self.memory.record_skill_correction(
+                                    "direct",
+                                    &format!("{prev_tool}: {prev_err}"),
+                                    &fix_line,
+                                );
+                            } else {
+                                for skill_id in &route.active_skills {
+                                    let _ = self.memory.record_skill_correction(
+                                        skill_id,
+                                        &format!("{prev_tool}: {prev_err}"),
+                                        &fix_line,
+                                    );
+                                }
+                            }
+                        }
                         let _ = self
                             .event_tx
                             .send(EngineEvent::ToolActivity {
@@ -1853,11 +1884,13 @@ impl AgentEngine {
                         history.push(PromptMessage::tool(output, true));
                     }
                     Err(err_msg) => {
+                        let short_err: String = err_msg.chars().take(120).collect();
+                        had_tool_error = Some((tool_name.clone(), short_err.clone()));
                         let _ = self
                             .event_tx
                             .send(EngineEvent::ToolActivity {
                                 tool_name: tool_name.clone(),
-                                summary: err_msg.chars().take(120).collect(),
+                                summary: short_err,
                                 success: false,
                             })
                             .await;
@@ -2206,6 +2239,38 @@ fn parse_provider(raw: &str) -> LocalProvider {
         "lmstudio" | "lm_studio" | "lm studio" => LocalProvider::LmStudio,
         "llamacpp" | "llama_cpp" | "llama.cpp" => LocalProvider::LlamaCpp,
         _ => LocalProvider::Custom,
+    }
+}
+
+/// Detects Indonesian/English user correction intent for live episodic learning.
+pub fn detect_user_correction(prompt: &str) -> Option<&'static str> {
+    let lower = prompt.to_ascii_lowercase();
+    const MARKERS: &[&str] = &[
+        "jangan pakai",
+        "jangan gunakan",
+        "bukan itu",
+        "salah,",
+        "seharusnya",
+        "don't use",
+        "stop using",
+    ];
+    if let Some(&m) = MARKERS.iter().find(|m| lower.contains(**m)) {
+        return Some(m);
+    }
+    if lower.contains("use ") && lower.contains(" instead") {
+        return Some("use instead");
+    }
+    None
+}
+
+/// Appends an auto-continue answer chunk cleanly onto the accumulated full turn answer.
+pub fn append_continuation(accumulated: &str, chunk: &str) -> String {
+    if accumulated.is_empty() {
+        chunk.to_string()
+    } else if chunk.is_empty() {
+        accumulated.to_string()
+    } else {
+        format!("{accumulated}{chunk}")
     }
 }
 
@@ -2583,5 +2648,20 @@ mod tests {
         assert!(!is_conversational_fast_path("cek struktur workspace", &[]));
         assert!(!is_conversational_fast_path("edit src/main.rs", &[]));
         assert!(!is_conversational_fast_path("hai", &["sec-audit".to_string()]));
+    }
+
+    #[test]
+    fn detects_user_corrections_and_preserves_auto_continue_answer() {
+        assert!(detect_user_correction("Jangan pakai unwrap di production").is_some());
+        assert!(detect_user_correction("Use tracing instead of println").is_some());
+        assert!(detect_user_correction("don't use raw sql").is_some());
+        assert!(detect_user_correction("jelaskan apa itu ownership").is_none());
+
+        let part1 = "SKILL YANG DIPAKAI: Tidak Ada (Direct)\n\nBagian pertama ";
+        let part2 = "dan bagian kedua.";
+        let combined = append_continuation(part1, part2);
+        let audit = SkillAuditVerifier::verify(&combined, &[]);
+        assert_eq!(audit.status, AuditStatus::Verified);
+        assert!(combined.contains("Bagian pertama dan bagian kedua."));
     }
 }

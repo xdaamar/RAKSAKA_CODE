@@ -121,7 +121,9 @@ impl ContextBudgeter {
         history_and_current: &[PromptMessage],
     ) -> Vec<PromptMessage> {
         let mut out = Vec::with_capacity(history_and_current.len() + 3);
-        out.push(PromptMessage::system(static_system_index0));
+        if !static_system_index0.trim().is_empty() {
+            out.push(PromptMessage::system(static_system_index0));
+        }
 
         if let Some(addendum) = system_addendum {
             if !addendum.trim().is_empty() {
@@ -211,5 +213,16 @@ mod tests {
         let compacted_tool = assembled.iter().find(|m| m.role == PromptRole::Tool).unwrap();
         assert!(compacted_tool.content.starts_with("[Compacted tool output]"));
         assert_eq!(assembled.last().unwrap().content, "lanjutkan");
+    }
+
+    #[test]
+    fn empty_index0_system_is_omitted_for_baked_ollama_models() {
+        let budgeter = ContextBudgeter::default();
+        let history = vec![PromptMessage::user("halo")];
+        let assembled = budgeter.assemble_kv_safe_prompt("", Some("ACTIVE_SKILL: git-ops"), None, &history);
+        assert_eq!(assembled.len(), 2);
+        assert_eq!(assembled[0].role, PromptRole::System);
+        assert_eq!(assembled[0].content, "ACTIVE_SKILL: git-ops");
+        assert_eq!(assembled[1].role, PromptRole::User);
     }
 }
