@@ -713,4 +713,17 @@ mod tests {
         assert_eq!(state.model_name, "raksaka-gemma-4-abliterated:12b");
         assert!(state.needs_calibration);
     }
+
+    #[test]
+    fn test_pause_for_break_flushes_trailing_stream_buffer() {
+        let mut bubble = ChatBubble::new_assistant(1, false);
+        bubble.apply_formatted_delta(FormattedDelta::PlainText("Teks pendek terakhir".to_string()));
+        // Held in 64-byte lookahead until finish_stream() (called on Idle or PausedForBreak)
+        assert!(bubble.blocks.is_empty());
+        bubble.finish_stream();
+        assert!(matches!(
+            bubble.blocks.as_slice(),
+            [BubbleBlock::PlainText(s)] if s == "Teks pendek terakhir"
+        ));
+    }
 }

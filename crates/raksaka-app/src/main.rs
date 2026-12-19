@@ -1300,7 +1300,10 @@ fn drain_engine_events(ctx_rc: &SharedCtx) -> Option<(bool, bool)> {
         match ev {
             EngineEvent::LifecycleChanged(lc) => {
                 ctx.state.lifecycle = lc;
-                if lc == AgentLifecycleState::Idle {
+                if matches!(
+                    lc,
+                    AgentLifecycleState::Idle | AgentLifecycleState::PausedForBreak
+                ) {
                     ctx.state.processing_stage_label.clear();
                     if let Some(last) = ctx.state.bubbles.back_mut() {
                         last.finish_stream();

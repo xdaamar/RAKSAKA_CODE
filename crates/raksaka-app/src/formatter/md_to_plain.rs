@@ -113,8 +113,33 @@ impl MdToPlainStreamFormatter {
                 let line = std::mem::take(&mut self.buffer);
                 let line = line.trim_end_matches('\r').to_string();
                 self.process_line(&line, false, &mut out);
+            } else if self.buffer.len() > Self::LOOKAHEAD_BYTES * 2
+                && !self.buffer.trim_start().starts_with('#')
+                && !self.buffer.trim_start().starts_with('|')
+                && !self.buffer.trim_start().starts_with("```")
+                && !self.buffer.trim_start().starts_with("- ")
+                && !self.buffer.trim_start().starts_with("* ")
+            {
+                // Long prose line without '\n' yet: flush safe prefix leaving >= 64 bytes lookahead.
+                let mut safe_end = self.buffer.len() - Self::LOOKAHEAD_BYTES;
+                while safe_end > 0 && !self.buffer.is_char_boundary(safe_end) {
+                    safe_end -= 1;
+                }
+                let split_at = self.buffer[..safe_end]
+                    .rfind(|c: char| c.is_ascii_whitespace())
+                    .map(|idx| idx + 1)
+                    .unwrap_or(safe_end);
+                if split_at == 0 {
+                    break;
+                }
+                let prefix = self.buffer[..split_at].to_string();
+                self.buffer.drain(..split_at);
+                let clean = clean_inline_markdown(&prefix);
+                if !clean.is_empty() {
+                    out.push(FormattedDelta::PlainText(clean));
+                }
             } else {
-                // Single long line without newline yet; keep 64 bytes lookahead.
+                // Single line without newline yet; keep 64 bytes lookahead.
                 break;
             }
         }
@@ -402,5 +427,37 @@ mod tests {
         out.extend(fmt.finish());
         assert!(out.iter().any(|d| matches!(d, FormattedDelta::Heading(h) if h.contains("🚀"))));
         assert!(out.iter().any(|d| matches!(d, FormattedDelta::CodeBlockEnd { full_raw_code } if full_raw_code.contains("⚡🧠"))));
+    }
+
+    #[test]
+    fn test_long_no_newline_prose_streams_incrementally_without_midword_or_utf8_panic() {
+        let mut fmt = MdToPlainStreamFormatter::new();
+        let long_prose = "Ini adalah paragraf panjang sekali tanpa baris baru 😎🚀 yang harus tetap mengalir secara bertahap ke layar tanpa terpotong di tengah kata atau panik pada karakter multi-byte UTF-8 seperti 🇮🇩 dan 👨‍💻 saat streaming berlangsung.";
+
+        let mut emitted_before_finish = String::new();
+        for ch in long_prose.chars() {
+            let mut buf = [0u8; 4];
+            for d in fmt.push_chunk(ch.encode_utf8(&mut buf)) {
+                if let FormattedDelta::PlainText(s) = d {
+                    emitted_before_finish.push_str(&s);
+                }
+            }
+        }
+        assert!(
+            !emitted_before_finish.is_empty(),
+            "long no-newline prose should stream incrementally before finish()"
+        );
+        assert!(
+            emitted_before_finish.ends_with(char::is_whitespace),
+            "incremental flush should split cleanly on whitespace: {emitted_before_finish:?}"
+        );
+
+        let mut full = emitted_before_finish;
+        for d in fmt.finish() {
+            if let FormattedDelta::PlainText(s) = d {
+                full.push_str(&s);
+            }
+        }
+        assert_eq!(full, long_prose);
     }
 }
