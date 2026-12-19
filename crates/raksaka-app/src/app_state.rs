@@ -386,8 +386,8 @@ impl AppState {
             session_id: "default-session".to_string(),
             user_name: "User".to_string(),
             workspace_path,
-            base_model: "huihui_ai/qwen3.5-abliterated:9b".to_string(),
-            model_name: "raksaka-qwen3.5:9b".to_string(),
+            base_model: "Memindai model...".to_string(),
+            model_name: "Memindai model...".to_string(),
             model_vision_supported: true,
 
             onboarding_required: false,

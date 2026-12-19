@@ -256,9 +256,11 @@ fn draw_empty_home_state(
     if state.needs_calibration || state.calibration_failed {
         let card_w = (vp_w - 64).clamp(320, 720);
         let card_x = viewport.left + (vp_w - card_w) / 2;
-        let msg = state.calibration_status.as_deref().unwrap_or(
-            "Model 'raksaka-qwen3.5:9b' belum dikalibrasi. Klik tombol di kanan untuk bake 1-klik (0 MB duplikasi):",
+        let fallback_msg = format!(
+            "Model '{}' belum dikalibrasi. Klik tombol di kanan untuk bake 1-klik (0 MB duplikasi):",
+            state.model_name
         );
+        let msg = state.calibration_status.as_deref().unwrap_or(&fallback_msg);
         let btn_lbl = if state.calibrating_active {
             format!("{} Kalibrasi{}", state.spinner_char(), state.dots())
         } else {
