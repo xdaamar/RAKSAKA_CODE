@@ -12,7 +12,7 @@ triggers:
 ---
 
 ## WHEN
-Gunakan hanya ketika Tuan Damar melampirkan gambar/screenshot UI, error dialog, mockup desain, atau diagram arsitektur dan model aktif memiliki capability vision.
+Gunakan hanya ketika pengguna melampirkan gambar/screenshot UI, error dialog, mockup desain, atau diagram arsitektur dan model aktif memiliki capability vision.
 
 ## COMMANDS
 1. Pastikan probe `/api/show` menyatakan model mendukung vision (bila tidak, Raksaka otomatis menolak & menulis `[WARN][VISION]`).

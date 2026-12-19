@@ -20,7 +20,7 @@ Gunakan untuk memeriksa status repository, meninjau `git diff` perubahan kode, m
 3. Commit rapi (wajib Approval Card jika mutasi): `git add <files> && git commit -m "<type>: <ringkasan>"`.
 
 ## ANTI-PATTERNS
-- DILARANG menjalankan `git push --force`, `git reset --hard`, atau `git clean -fd` tanpa persetujuan eksplisit Tuan Damar via Approval Card.
+- DILARANG menjalankan `git push --force`, `git reset --hard`, atau `git clean -fd` tanpa persetujuan eksplisit pengguna via Approval Card.
 - DILARANG memakai `git add -A` jika ada file `.tmp`, secret `.env`, atau artefak build yang belum dicek di `git status`.
 - DILARANG mencetak diff ribuan baris sekaligus ke context.
 

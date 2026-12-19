@@ -14,6 +14,8 @@ members = [
 version = "1.0.2"
 edition = "2021"
 license = "MIT"
+authors = ["Raksaka Code Contributors"]
+description = "Local-first, hardware-aware AI coding and defensive security auditing desktop agent for Windows 11"
 repository = "https://github.com/xdaamar/RAKSAKA_CODE.git"
 
 [profile.release]
