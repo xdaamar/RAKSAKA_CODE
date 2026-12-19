@@ -112,6 +112,103 @@ impl SkillRouter {
         self.skills.iter().map(|s| &s.manifest)
     }
 
+    /// Compact 1-line catalog of all loaded skills: `id(short_desc_max_45_chars), ...`
+    pub fn compact_catalog_index(&self) -> String {
+        self.skills
+            .iter()
+            .map(|s| {
+                let first_line = s
+                    .manifest
+                    .when_block
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .trim();
+                let short_desc: String = first_line.chars().take(45).collect();
+                format!("{}({})", s.manifest.id, short_desc)
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// Exact lookup by skill `id` (case-insensitive).
+    pub fn get_skill(&self, id: &str) -> Option<&SkillManifest> {
+        self.skills
+            .iter()
+            .find(|s| s.manifest.id.eq_ignore_ascii_case(id))
+            .map(|s| &s.manifest)
+    }
+
+    /// Hot-add or update a skill in the router and rebuild the BM25 index.
+    pub fn upsert_skill(&mut self, skill: SkillManifest) {
+        let mut manifests: Vec<SkillManifest> = self
+            .skills
+            .drain(..)
+            .map(|s| s.manifest)
+            .filter(|m| !m.id.eq_ignore_ascii_case(&skill.id))
+            .collect();
+        manifests.push(skill);
+        manifests.sort_by(|a, b| a.id.cmp(&b.id));
+        *self = Self::new(manifests);
+    }
+
+    /// Score `thinking_text` against skills NOT in `already_active` (matching explicit
+    /// skill ID mentions OR high trigger/BM25 score) and return up to `max_extra` skills.
+    pub fn route_from_thinking(
+        &self,
+        thinking_text: &str,
+        already_active: &[String],
+        max_extra: usize,
+    ) -> Vec<SkillManifest> {
+        if max_extra == 0 || thinking_text.trim().is_empty() {
+            return Vec::new();
+        }
+        let lower = thinking_text.to_ascii_lowercase();
+        let query_tokens = tokenize(&lower);
+        let active_set: HashSet<String> = already_active
+            .iter()
+            .map(|s| s.to_ascii_lowercase())
+            .collect();
+
+        let mut scored: Vec<(f64, &SkillManifest)> = Vec::new();
+        for indexed in &self.skills {
+            let id_lower = indexed.manifest.id.to_ascii_lowercase();
+            if active_set.contains(&id_lower) {
+                continue;
+            }
+            let explicit_mention = lower.contains(&id_lower);
+            let kw_hits = indexed
+                .manifest
+                .triggers
+                .keywords
+                .iter()
+                .filter(|kw| {
+                    let kw_l = kw.to_ascii_lowercase();
+                    !kw_l.is_empty() && lower.contains(&kw_l)
+                })
+                .count();
+            let bm25 = self.bm25_score(indexed, &query_tokens);
+            let total = if explicit_mention { 5.0 } else { 0.0 }
+                + (1.5 * (kw_hits as f64).min(2.0))
+                + bm25;
+            if explicit_mention || total >= ROUTE_SCORE_THRESHOLD {
+                scored.push((total, &indexed.manifest));
+            }
+        }
+
+        scored.sort_by(|a, b| {
+            b.0.partial_cmp(&a.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.1.id.cmp(&b.1.id))
+        });
+
+        scored
+            .into_iter()
+            .take(max_extra)
+            .map(|(_, m)| m.clone())
+            .collect()
+    }
+
     /// Hybrid Deterministic + BM25 Pre-Router (< 2 ms):
     /// `Score = (3.0 * SignalMatch) + (1.5 * KeywordMatch) + (1.0 * BM25)`
     /// Threshold `>= 2.0`, Hard Cap `<= 2` active skills & `<= 6` tools per turn.
@@ -365,5 +462,30 @@ mod tests {
             .unwrap();
         assert_eq!(active, vec!["git-ops".to_string(), "systematic-debug".to_string()]);
         assert!(tools.len() <= MAX_TOOLS_PER_TURN);
+    }
+
+    #[test]
+    fn compact_catalog_get_upsert_and_route_from_thinking() {
+        let mut router = load_router();
+        let catalog = router.compact_catalog_index();
+        assert!(catalog.contains("playwright-browser("));
+        assert!(catalog.contains("anti-slop-craft("));
+        assert!(router.get_skill("GITHUB-OPS").is_some());
+
+        let extra = router.route_from_thinking(
+            "I should inspect the workflow logs with github-ops and run ruff.",
+            &["git-ops".to_string()],
+            2,
+        );
+        assert!(extra.iter().any(|s| s.id == "github-ops"));
+        assert!(!extra.iter().any(|s| s.id == "git-ops"));
+        assert!(extra.len() <= 2);
+
+        let custom = crate::manifest::parse_skill_md(
+            "---\nid: my-hot-skill\nversion: \"1.0\"\nrequires_cli: []\ntier1_builtin: true\n---\n\n## WHEN\nHot added\n\n## COMMANDS\nRun\n\n## ANTI-PATTERNS\nNone\n\n## OUTPUT CONTRACT\nDone\n",
+        )
+        .unwrap();
+        router.upsert_skill(custom);
+        assert!(router.get_skill("my-hot-skill").is_some());
     }
 }

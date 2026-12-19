@@ -180,6 +180,9 @@ pub enum UiCommand {
     ApplyOllamaEnvOptimization {
         kv_cache_type: Option<String>,
     },
+    InstallGithubSkill {
+        repo_or_url: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -273,6 +276,10 @@ pub enum EngineEvent {
         num_batch: u32,
         keep_alive: String,
         env_optimized: bool,
+    },
+    GithubSkillInstallResult {
+        ok: bool,
+        message: String,
     },
 }
 

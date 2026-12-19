@@ -26,10 +26,10 @@ use raksaka_memory::{
     SessionCheckpoint, StoredMessage,
 };
 use raksaka_skills::{
-    calibrate_brain, calibrated_model_slug, compute_rules_sha256, load_builtin_core_prompt,
-    load_embedded_default_skills, load_skills_from_dir, probe_all_clis, probe_skills_availability,
-    repair_missing_clis, run_training_pipeline, CalibrationConfig, ProCalibrationProfile,
-    SkillManifest, SkillRouter, DEFAULT_BAKED_MODEL, DEFAULT_BASE_MODEL,
+    calibrate_brain, calibrated_model_slug, compute_rules_sha256, install_skill_from_github,
+    load_all_skills, load_builtin_core_prompt, load_skills_from_dir, probe_all_clis,
+    probe_skills_availability, repair_missing_clis, run_training_pipeline, CalibrationConfig,
+    ProCalibrationProfile, SkillManifest, SkillRouter, DEFAULT_BAKED_MODEL, DEFAULT_BASE_MODEL,
 };
 use raksaka_tools::code_reader::{format_outline, list_dir, outline_file, read_range};
 use raksaka_tools::dep_audit::run_dependency_audit;
@@ -134,16 +134,14 @@ impl AgentEngine {
         event_tx: mpsc::Sender<EngineEvent>,
     ) -> Result<Self, String> {
         let llm = OllamaClient::new(&config.ollama_base_url).map_err(|e| e.to_string())?;
-        let from_disk = if config.skills_dir.exists() {
-            load_skills_from_dir(&config.skills_dir).unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        let manifests = if from_disk.is_empty() {
-            load_embedded_default_skills().unwrap_or_default()
-        } else {
-            from_disk
-        };
+        let mut manifests = load_all_skills();
+        if config.skills_dir.exists() {
+            for disk_skill in load_skills_from_dir(&config.skills_dir).unwrap_or_default() {
+                if !manifests.iter().any(|m| m.id == disk_skill.id) {
+                    manifests.push(disk_skill);
+                }
+            }
+        }
         let cli_report = probe_all_clis();
         let (availability, _) = probe_skills_availability(&manifests, &cli_report, false);
         let router = SkillRouter::new(manifests.clone());
@@ -749,6 +747,55 @@ impl AgentEngine {
                     }
                 }
                 self.emit_optimization_telemetry().await;
+            }
+            UiCommand::InstallGithubSkill { repo_or_url } => {
+                match Box::pin(install_skill_from_github(&repo_or_url)).await {
+                    Ok(manifest) => {
+                        let id = manifest.id.clone();
+                        self.router.upsert_skill(manifest.clone());
+                        if let Some(existing) =
+                            self.manifests.iter_mut().find(|m| m.id == manifest.id)
+                        {
+                            *existing = manifest;
+                        } else {
+                            self.manifests.push(manifest);
+                        }
+                        let cli_report = probe_all_clis();
+                        let (avail, _) = probe_skills_availability(
+                            &self.manifests,
+                            &cli_report,
+                            self.active_supports_vision,
+                        );
+                        self.availability = avail;
+                        let statuses = self.build_skill_statuses();
+                        let _ = self
+                            .event_tx
+                            .send(EngineEvent::SkillStatusesUpdated(statuses))
+                            .await;
+                        let msg = format!("Skill '{id}' berhasil di-install dari GitHub!");
+                        self.emit_log("INFO", "SKILL", &msg).await;
+                        self.emit_toast("INFO", &msg).await;
+                        let _ = self
+                            .event_tx
+                            .send(EngineEvent::GithubSkillInstallResult {
+                                ok: true,
+                                message: msg,
+                            })
+                            .await;
+                    }
+                    Err(e) => {
+                        let msg = format!("Gagal install skill: {e}");
+                        self.emit_log("WARN", "SKILL", &msg).await;
+                        self.emit_toast("WARN", &msg).await;
+                        let _ = self
+                            .event_tx
+                            .send(EngineEvent::GithubSkillInstallResult {
+                                ok: false,
+                                message: msg,
+                            })
+                            .await;
+                    }
+                }
             }
             UiCommand::ToggleSkill { skill_id, enabled } => {
                 if enabled {
@@ -1459,7 +1506,7 @@ impl AgentEngine {
             .ctx_limit
             .store(effective_num_ctx, Ordering::Relaxed);
         let fast_path = is_conversational_fast_path(&user_text, &route.active_skills);
-        let tool_schemas = if fast_path {
+        let mut tool_schemas = if fast_path {
             self.emit_log(
                 "INFO",
                 "OPT",
@@ -1468,8 +1515,16 @@ impl AgentEngine {
             .await;
             Vec::new()
         } else {
-            build_tool_schemas_with_limit(&route.allowed_tools, model_profile.max_tools_per_turn)
+            let mut schemas =
+                build_tool_schemas_with_limit(&route.allowed_tools, model_profile.max_tools_per_turn);
+            if !schemas.iter().any(|s| s["function"]["name"] == "load_skill") {
+                if let Some(ls) = tool_schema_for("load_skill") {
+                    schemas.push(ls);
+                }
+            }
+            schemas
         };
+        let _ = &mut tool_schemas;
 
         if model_profile.is_tight_12b_plus && self.last_ram_avail_mb < model_profile.min_free_ram_mb
         {
@@ -1499,6 +1554,12 @@ impl AgentEngine {
             self.config.workspace_root.display(),
             self.user_name
         ));
+        let catalog_line = self.router.compact_catalog_index();
+        if !catalog_line.is_empty() {
+            addendum_parts.push(format!(
+                "[SKILL_CATALOG] {catalog_line}\nJika saat berpikir kamu butuh skill tambahan dari katalog, panggil tool load_skill(skill_id) agar instruksinya langsung aktif."
+            ));
+        }
         if !route.active_skills.is_empty() {
             addendum_parts.push(format!("ACTIVE_SKILLS: {}", route.active_skills.join(", ")));
             addendum_parts.push(
@@ -1659,6 +1720,7 @@ impl AgentEngine {
             let mut answer_tokens: u32 = 0;
             let mut think_elapsed_ms: u64 = 0;
             let mut step_answer = String::new();
+            let mut step_thinking = String::new();
             let mut step_tool_calls: Vec<OllamaToolCall> = Vec::new();
             let mut last_done_reason: Option<String> = None;
             let mut stream_err: Option<String> = None;
@@ -1675,6 +1737,7 @@ impl AgentEngine {
                                     if let Some(t) = &mut self.active_turn {
                                         t.partial_thinking.push_str(&td);
                                     }
+                                    step_thinking.push_str(&td);
                                     let secs = started.elapsed().as_secs_f32().max(0.1);
                                     let tps = (think_tokens + answer_tokens) as f32 / secs;
                                     self.live_metrics
@@ -1746,6 +1809,33 @@ impl AgentEngine {
                     )))
                     .await;
                 step_answer.push_str(&notice);
+            }
+
+            // Thinking-mode automatic skill discovery
+            if !step_thinking.trim().is_empty() {
+                let cur_active = self
+                    .active_turn
+                    .as_ref()
+                    .map(|t| t.active_skills.clone())
+                    .unwrap_or_default();
+                let discovered = self.router.route_from_thinking(&step_thinking, &cur_active, 1);
+                for skill in discovered {
+                    if let Some(t) = &mut self.active_turn {
+                        if !t.active_skills.iter().any(|s| s == &skill.id) {
+                            t.active_skills.push(skill.id.clone());
+                        }
+                    }
+                    history.push(PromptMessage::system(format!(
+                        "[AUTO_LOADED_SKILL_FROM_THINKING:{}]\n{}",
+                        skill.id,
+                        skill.raw_body.trim()
+                    )));
+                    self.emit_toast(
+                        "INFO",
+                        &format!("Skill auto-loaded dari Thinking: {}", skill.id),
+                    )
+                    .await;
+                }
             }
 
             if step_tool_calls.is_empty() {
@@ -2086,6 +2176,33 @@ impl AgentEngine {
                     next_skills, next_tools
                 ))
             }
+            "load_skill" => {
+                let skill_id = args["skill_id"].as_str().unwrap_or("").trim();
+                if let Some(manifest) = self.router.get_skill(skill_id).cloned() {
+                    if let Some(t) = &mut self.active_turn {
+                        if !t.active_skills.iter().any(|s| s == &manifest.id) {
+                            t.active_skills.push(manifest.id.clone());
+                        }
+                    }
+                    self.emit_toast(
+                        "INFO",
+                        &format!("Skill dimuat on-demand: {}", manifest.id),
+                    )
+                    .await;
+                    Ok(format!(
+                        "[LOADED_SKILL:{}]\n{}",
+                        manifest.id,
+                        manifest.raw_body.trim()
+                    ))
+                } else {
+                    let valid: Vec<String> =
+                        self.router.manifests().map(|m| m.id.clone()).collect();
+                    Err(format!(
+                        "Skill '{skill_id}' tidak ditemukan. Skill valid: {}",
+                        valid.join(", ")
+                    ))
+                }
+            }
             "live_docs_lookup" => {
                 let query = args["query"].as_str().unwrap_or("");
                 let lib_hint = args["library_hint"].as_str();
@@ -2402,6 +2519,14 @@ fn tool_schema_for(name: &str) -> Option<serde_json::Value> {
                 "required": ["skill_id"]
             }),
         ),
+        "load_skill" => (
+            "Load full Micro-SKILL instructions on-demand from [SKILL_CATALOG] when needed during thinking.",
+            serde_json::json!({
+                "type": "object",
+                "properties": { "skill_id": { "type": "string" } },
+                "required": ["skill_id"]
+            }),
+        ),
         "live_docs_lookup" => (
             "Fetch up-to-date library/crate/package documentation via pure-Rust Context7/docs.rs/npm lookup (cached 24h).",
             serde_json::json!({
@@ -2482,6 +2607,7 @@ fn is_known_tool(name: &str) -> bool {
             | "web_fetch_tier1"
             | "http_inspect"
             | "activate_skill"
+            | "load_skill"
             | "live_docs_lookup"
             | "sec_audit_scan"
             | "dependency_audit"
@@ -2585,8 +2711,46 @@ mod tests {
             ..Default::default()
         };
         let mut engine = AgentEngine::new(cfg, mem, tx).unwrap();
-        assert_eq!(engine.router.manifests().count(), 13);
+        assert!(engine.router.manifests().count() >= 19);
         let (_cmd_tx, mut cmd_rx) = mpsc::channel(4);
+
+        // Verify load_skill returns manifest body and records active skill
+        engine.active_turn = Some(ActiveTurnState {
+            session_id: "sess-1".to_string(),
+            turn_id: 1,
+            cancel: CancellationToken::new(),
+            partial_thinking: String::new(),
+            partial_response: String::new(),
+            active_skills: Vec::new(),
+            idempotency: IdempotencyGuard::default(),
+            loop_breaker: LoopBreaker::default(),
+        });
+        let loaded = engine
+            .execute_single_tool(
+                "sess-1",
+                1,
+                "load_skill",
+                &serde_json::json!({ "skill_id": "playwright-browser" }),
+                &mut cmd_rx,
+            )
+            .await
+            .unwrap();
+        assert!(loaded.contains("[LOADED_SKILL:playwright-browser]"));
+        assert!(engine
+            .active_turn
+            .as_ref()
+            .unwrap()
+            .active_skills
+            .contains(&"playwright-browser".to_string()));
+
+        // Verify route_from_thinking auto-discovers a skill from thinking text
+        let auto_found = engine.router.route_from_thinking(
+            "I should use python-uv-ruff to lint this script",
+            &[],
+            1,
+        );
+        assert_eq!(auto_found.len(), 1);
+        assert_eq!(auto_found[0].id, "python-uv-ruff");
 
         let err = engine
             .execute_single_tool(

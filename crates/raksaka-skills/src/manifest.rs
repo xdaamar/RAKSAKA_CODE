@@ -142,12 +142,18 @@ pub fn load_skills_from_dir(skills_dir: &Path) -> Result<Vec<SkillManifest>, Man
 }
 
 const EMBEDDED_DEFAULT_SKILLS: &[&str] = &[
+    include_str!("../../../skills/anti-slop-craft/SKILL.md"),
+    include_str!("../../../skills/cli-anything/SKILL.md"),
+    include_str!("../../../skills/code-intelligence/SKILL.md"),
     include_str!("../../../skills/dependency-audit/SKILL.md"),
     include_str!("../../../skills/git-ops/SKILL.md"),
+    include_str!("../../../skills/github-ops/SKILL.md"),
     include_str!("../../../skills/live-docs/SKILL.md"),
     include_str!("../../../skills/local-data/SKILL.md"),
     include_str!("../../../skills/memory-graph/SKILL.md"),
     include_str!("../../../skills/perf-profiler/SKILL.md"),
+    include_str!("../../../skills/playwright-browser/SKILL.md"),
+    include_str!("../../../skills/python-uv-ruff/SKILL.md"),
     include_str!("../../../skills/sec-audit/SKILL.md"),
     include_str!("../../../skills/spec-verify/SKILL.md"),
     include_str!("../../../skills/structural-code/SKILL.md"),
@@ -157,7 +163,7 @@ const EMBEDDED_DEFAULT_SKILLS: &[&str] = &[
     include_str!("../../../skills/web-client/SKILL.md"),
 ];
 
-/// Load all 13 default MECE skills embedded directly into the binary via `include_str!`.
+/// Load all 19 default MECE skills embedded directly into the binary via `include_str!`.
 /// Ensures standalone `raksaka.exe` works without an external `skills/` directory.
 pub fn load_embedded_default_skills() -> Result<Vec<SkillManifest>, ManifestError> {
     let mut manifests = Vec::with_capacity(EMBEDDED_DEFAULT_SKILLS.len());
@@ -240,13 +246,13 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
-    fn loads_and_validates_all_thirteen_workspace_skills() {
+    fn loads_and_validates_all_nineteen_workspace_skills() {
         let workspace_skills = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("..")
             .join("skills");
         let skills = load_skills_from_dir(&workspace_skills).unwrap();
-        assert_eq!(skills.len(), 13, "Expected 13 MECE default skills");
+        assert_eq!(skills.len(), 19, "Expected 19 MECE default skills");
 
         for skill in &skills {
             assert!(
@@ -263,9 +269,9 @@ mod tests {
     }
 
     #[test]
-    fn loads_and_validates_all_thirteen_embedded_skills() {
+    fn loads_and_validates_all_nineteen_embedded_skills() {
         let skills = load_embedded_default_skills().unwrap();
-        assert_eq!(skills.len(), 13, "Expected 13 embedded default skills");
+        assert_eq!(skills.len(), 19, "Expected 19 embedded default skills");
         for skill in &skills {
             assert!(
                 skill.estimated_tokens <= MAX_SKILL_TOKENS,
