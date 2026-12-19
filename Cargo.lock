@@ -914,6 +914,7 @@ dependencies = [
  "image",
  "raksaka-core",
  "raksaka-memory",
+ "raksaka-skills",
  "tokio",
  "windows",
  "winres",

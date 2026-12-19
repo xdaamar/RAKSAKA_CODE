@@ -272,6 +272,8 @@ pub enum HitAction {
     ToggleSkill(String),
     ReprobeSkills,
     RepairMissingClis,
+    InstallGithubSkill,
+    InstallGithubPreset(&'static str),
     ApplyOllamaEnvOptimization,
     ToggleModelPicker,
     RefreshModels,
@@ -336,6 +338,10 @@ pub struct AppState {
     pub logs: VecDeque<StructuredLogEntry>,
     pub log_filter: LogFilter,
     pub skills: Vec<SkillRuntimeStatus>,
+    pub skills_scroll_offset: i32,
+    pub skills_max_scroll: std::cell::Cell<i32>,
+    pub github_skill_installing: bool,
+    pub github_skill_status: Option<(bool, String)>,
 
     pub discovered_models: Vec<ModelRosterEntry>,
     pub active_provider: String,
@@ -432,7 +438,32 @@ impl AppState {
             health_alert: None,
             logs: VecDeque::with_capacity(MAX_LOG_ENTRIES),
             log_filter: LogFilter::All,
-            skills: Vec::new(),
+            skills: raksaka_skills::load_all_skills()
+                .into_iter()
+                .map(|m| {
+                    let domain = m
+                        .when_block
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .trim_start_matches('-')
+                        .trim()
+                        .to_string();
+                    SkillRuntimeStatus {
+                        id: m.id,
+                        enabled: true,
+                        cli_available: true,
+                        status_label: "Ready".to_string(),
+                        domain,
+                        install_hint: String::new(),
+                    }
+                })
+                .collect(),
+            skills_scroll_offset: 0,
+            skills_max_scroll: std::cell::Cell::new(0),
+            github_skill_installing: false,
+            github_skill_status: None,
 
             discovered_models: Vec::new(),
             active_provider: "Ollama".to_string(),

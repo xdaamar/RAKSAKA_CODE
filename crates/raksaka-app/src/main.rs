@@ -141,6 +141,7 @@ struct WindowContext {
     back_buffer: BackBuffer,
     edit_hwnd: HWND,
     onboarding_edit_hwnd: HWND,
+    github_skill_edit_hwnd: HWND,
     orig_edit_proc: Option<unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT>,
     cmd_tx: mpsc::UnboundedSender<UiCommand>,
     event_rx: mpsc::UnboundedReceiver<EngineEvent>,
@@ -197,6 +198,7 @@ fn main() {
         back_buffer: BackBuffer::new(),
         edit_hwnd: HWND::default(),
         onboarding_edit_hwnd: HWND::default(),
+        github_skill_edit_hwnd: HWND::default(),
         orig_edit_proc: None,
         cmd_tx,
         event_rx,
@@ -408,6 +410,23 @@ unsafe extern "system" fn main_wnd_proc(
             )
             .unwrap_or_default();
 
+            let github_skill_edit = CreateWindowExW(
+                Default::default(),
+                w!("EDIT"),
+                w!(""),
+                WS_CHILD
+                    | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+                24,
+                214,
+                400,
+                20,
+                hwnd,
+                None,
+                hinstance,
+                None,
+            )
+            .unwrap_or_default();
+
             let mut ctx = ctx_rc.borrow_mut();
             SendMessageW(
                 edit,
@@ -421,6 +440,19 @@ unsafe extern "system" fn main_wnd_proc(
                 WPARAM(ctx.theme.font_ui.0 as usize),
                 LPARAM(1),
             );
+            SendMessageW(
+                github_skill_edit,
+                WM_SETFONT,
+                WPARAM(ctx.theme.font_ui_small.0 as usize),
+                LPARAM(1),
+            );
+            let cue = wide("owner/repo atau URL SKILL.md (contoh: anthropics/skills)");
+            SendMessageW(
+                github_skill_edit,
+                0x1501, // EM_SETCUEBANNER
+                WPARAM(1),
+                LPARAM(cue.as_ptr() as isize),
+            );
             let orig = SetWindowLongPtrW(
                 edit,
                 GWLP_WNDPROC,
@@ -430,6 +462,7 @@ unsafe extern "system" fn main_wnd_proc(
             ctx.orig_edit_proc = std::mem::transmute::<isize, WNDPROC>(orig);
             ctx.edit_hwnd = edit;
             ctx.onboarding_edit_hwnd = onboarding_edit;
+            ctx.github_skill_edit_hwnd = github_skill_edit;
         }
         return LRESULT(0);
     }
@@ -447,10 +480,16 @@ unsafe extern "system" fn main_wnd_proc(
         WM_ERASEBKGND => LRESULT(1),
         WM_CTLCOLOREDIT => {
             let hdc = HDC(wparam.0 as *mut _);
+            let ctrl = HWND(lparam.0 as *mut _);
             if let Ok(ctx) = ctx_rc.try_borrow() {
                 SetTextColor(hdc, colors::TEXT_PRIMARY);
-                SetBkColor(hdc, colors::BG_CARD);
-                LRESULT(ctx.theme.brush_card.0 as isize)
+                if ctrl == ctx.github_skill_edit_hwnd {
+                    SetBkColor(hdc, colors::BG_PRIMARY);
+                    LRESULT(ctx.theme.brush_bg.0 as isize)
+                } else {
+                    SetBkColor(hdc, colors::BG_CARD);
+                    LRESULT(ctx.theme.brush_card.0 as isize)
+                }
             } else {
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
@@ -575,6 +614,10 @@ unsafe extern "system" fn main_wnd_proc(
                     let next = (cur - delta / 3).clamp(0, max_s);
                     ctx.state.chat_scroll_offset = next;
                     ctx.state.chat_auto_scroll = next >= max_s;
+                } else if ctx.state.active_tab == ActiveTab::RulesSkills {
+                    let max_s = ctx.state.skills_max_scroll.get();
+                    ctx.state.skills_scroll_offset =
+                        (ctx.state.skills_scroll_offset - delta / 3).clamp(0, max_s);
                 }
             }
             let _ = InvalidateRect(hwnd, None, false);
@@ -667,15 +710,17 @@ unsafe extern "system" fn main_wnd_proc(
 }
 
 fn sync_child_controls(hwnd: HWND, ctx_rc: &SharedCtx) {
-    let Ok((show_composer, show_onboard, edit_hwnd, onboarding_edit_hwnd)) = ctx_rc
-        .try_borrow()
-        .map(|ctx| {
+    let Ok((show_composer, show_onboard, show_gh_skill, edit_hwnd, onboarding_edit_hwnd, gh_edit_hwnd)) =
+        ctx_rc.try_borrow().map(|ctx| {
             let is_ws = ctx.state.active_tab == ActiveTab::Workspace;
+            let is_skills = ctx.state.active_tab == ActiveTab::RulesSkills;
             (
                 is_ws && !ctx.state.onboarding_required,
                 is_ws && ctx.state.onboarding_required,
+                is_skills,
                 ctx.edit_hwnd,
                 ctx.onboarding_edit_hwnd,
+                ctx.github_skill_edit_hwnd,
             )
         })
     else {
@@ -691,6 +736,7 @@ fn sync_child_controls(hwnd: HWND, ctx_rc: &SharedCtx) {
             onboarding_edit_hwnd,
             if show_onboard { SW_SHOW } else { SW_HIDE },
         );
+        let _ = ShowWindow(gh_edit_hwnd, if show_gh_skill { SW_SHOW } else { SW_HIDE });
 
         if show_composer {
             let er = input_edit_rect(rect.right, rect.bottom);
@@ -711,6 +757,17 @@ fn sync_child_controls(hwnd: HWND, ctx_rc: &SharedCtx) {
                 or.top,
                 (or.right - or.left).max(120),
                 (or.bottom - or.top).max(26),
+                true,
+            );
+        }
+        if show_gh_skill {
+            let gr = tabs::brain_tab::github_skill_edit_rect(rect.right);
+            let _ = MoveWindow(
+                gh_edit_hwnd,
+                gr.left,
+                gr.top,
+                (gr.right - gr.left).max(120),
+                (gr.bottom - gr.top).max(20),
                 true,
             );
         }
@@ -1117,6 +1174,55 @@ fn handle_hit_action(hwnd: HWND, ctx_rc: &SharedCtx, action: HitAction) {
                 let _ = InvalidateRect(hwnd, None, false);
             }
         }
+        HitAction::InstallGithubSkill => {
+            let gh_hwnd = match ctx_rc.try_borrow() {
+                Ok(c) => c.github_skill_edit_hwnd,
+                Err(_) => return,
+            };
+            let repo_or_url = read_edit_text(gh_hwnd).trim().to_string();
+            if repo_or_url.is_empty() {
+                let mut ctx = ctx_rc.borrow_mut();
+                ctx.state.github_skill_status =
+                    Some((false, "Masukkan owner/repo atau URL SKILL.md terlebih dahulu.".to_string()));
+                unsafe {
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+                return;
+            }
+            {
+                let mut ctx = ctx_rc.borrow_mut();
+                ctx.state.github_skill_installing = true;
+                ctx.state.github_skill_status =
+                    Some((true, format!("Menginstall {repo_or_url}...")));
+                let _ = ctx.cmd_tx.send(UiCommand::InstallGithubSkill { repo_or_url });
+            }
+            unsafe {
+                let _ = SetTimer(hwnd, IDT_ANIM_TIMER, 250, None);
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+        }
+        HitAction::InstallGithubPreset(repo) => {
+            let gh_hwnd = match ctx_rc.try_borrow() {
+                Ok(c) => c.github_skill_edit_hwnd,
+                Err(_) => return,
+            };
+            unsafe {
+                let w_repo = wide(repo);
+                let _ = SetWindowTextW(gh_hwnd, PCWSTR(w_repo.as_ptr()));
+            }
+            {
+                let mut ctx = ctx_rc.borrow_mut();
+                ctx.state.github_skill_installing = true;
+                ctx.state.github_skill_status = Some((true, format!("Menginstall {repo}...")));
+                let _ = ctx.cmd_tx.send(UiCommand::InstallGithubSkill {
+                    repo_or_url: repo.to_string(),
+                });
+            }
+            unsafe {
+                let _ = SetTimer(hwnd, IDT_ANIM_TIMER, 250, None);
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+        }
         HitAction::ToggleModelPicker => {
             let mut ctx = ctx_rc.borrow_mut();
             ctx.state.model_picker_open = !ctx.state.model_picker_open;
@@ -1404,6 +1510,17 @@ fn drain_engine_events(ctx_rc: &SharedCtx) -> Option<(bool, bool)> {
             EngineEvent::SkillStatusesUpdated(list) => {
                 ctx.state.cli_repair_active = false;
                 ctx.state.skills = list;
+            }
+            EngineEvent::GithubSkillInstallResult { ok, message } => {
+                ctx.state.github_skill_installing = false;
+                ctx.state.github_skill_status = Some((ok, message.clone()));
+                ctx.state.toast_level = if ok { "INFO" } else { "ERROR" }.to_string();
+                ctx.state.toast_message = Some(message);
+                if ok {
+                    unsafe {
+                        let _ = SetWindowTextW(ctx.github_skill_edit_hwnd, w!(""));
+                    }
+                }
             }
             EngineEvent::ToastNotice { level, message } => {
                 ctx.state.toast_level = level;

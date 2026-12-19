@@ -10,6 +10,7 @@ path = "src/main.rs"
 [dependencies]
 raksaka-core = { path = "../raksaka-core" }
 raksaka-memory = { path = "../raksaka-memory" }
+raksaka-skills = { path = "../raksaka-skills" }
 image = { version = "0.25", default-features = false, features = ["png"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 
